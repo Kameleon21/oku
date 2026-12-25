@@ -16,7 +16,7 @@ import (
 )
 
 // session is a timer session to seed: how many days ago it started (at noon
-// UTC, so the day is the same in every timezone) and how long it ran.
+// UTC; connect pins the timezone to UTC) and how long it ran.
 type session struct {
 	daysAgo, minutes, bookID int
 }
@@ -26,9 +26,12 @@ type session struct {
 // returns an MCP client session connected to it in memory.
 func connect(t *testing.T, sessions ...session) *sdk.ClientSession {
 	t.Helper()
+	// Go buckets sessions by time.Local and SQLite filters them by the TZ
+	// variable, so both are pinned: noon UTC is tomorrow in UTC+12 and later.
 	orig := time.Local
 	time.Local = time.UTC
 	t.Cleanup(func() { time.Local = orig })
+	t.Setenv("TZ", "UTC")
 
 	db, err := store.New(filepath.Join(t.TempDir(), "oku.db"))
 	if err != nil {

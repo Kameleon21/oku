@@ -33,8 +33,10 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Name: "reading_time",
 		Description: "How long the user spent reading, from oku's reading timer: total minutes, " +
 			"number of timer sessions and minutes per weekday, over the last N calendar weeks " +
-			"(weeks start on Monday; 1 means the current week so far). " +
-			"Only time recorded with oku's timer is counted.",
+			"(weeks start on Monday; 1 means the current week so far; at most 520). " +
+			"Over several weeks, each weekday's minutes are summed across all of them. " +
+			"Only finished timer sessions count: a timer still running is not included, " +
+			"and neither is reading done without the timer.",
 		Annotations: &sdk.ToolAnnotations{Title: "Reading time", ReadOnlyHint: true, OpenWorldHint: boolPtr(false)},
 	}, readingTime(b))
 
@@ -48,7 +50,7 @@ func Run(ctx context.Context, b Backend, version string, t sdk.Transport) error 
 }
 
 type readingTimeInput struct {
-	Weeks int `json:"weeks,omitempty" jsonschema:"How many calendar weeks back to include, counting the current week. Defaults to 1."`
+	Weeks int `json:"weeks,omitempty" jsonschema:"How many calendar weeks back to include, counting the current week. From 1 to 520. Defaults to 1."`
 }
 
 type weekdayMinutes struct {

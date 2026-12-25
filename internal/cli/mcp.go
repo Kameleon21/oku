@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -8,6 +11,7 @@ import (
 
 	"github.com/Kameleon21/oku/internal/config"
 	okumcp "github.com/Kameleon21/oku/internal/mcp"
+	"github.com/Kameleon21/oku/internal/tui"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 )
@@ -32,12 +36,17 @@ The tools it offers read oku's local data and need no Hardcover login.`,
 		Args: cobra.NoArgs,
 		// Replaces the root's hook, which loads the config to apply its
 		// theme: the server draws nothing, and a bad theme must not stop it.
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		// The flag check it also does stays.
+		PersistentPreRunE: func(*cobra.Command, []string) error {
+			_, err := tui.ParseDensity(outputView)
+			return err
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The config holds nothing a tool reads (editor, picker, theme),
 			// so one that does not load is no reason to refuse to start.
 			cfg, err := config.Load()
 			if err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "oku mcp: ignoring the config, which did not load:", err)
 				cfg = config.Defaults()
 			}
 			a, err := localApp(cfg)
@@ -49,10 +58,16 @@ The tools it offers read oku's local data and need no Hardcover login.`,
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			return okumcp.Run(ctx, a, version, &sdk.IOTransport{
+			err = okumcp.Run(ctx, a, version, &sdk.IOTransport{
 				Reader: io.NopCloser(cmd.InOrStdin()),
 				Writer: nopWriteCloser{cmd.OutOrStdout()},
 			})
+			// Being told to stop (Ctrl-C, or the client ending the process)
+			// is how a server normally ends, not a failure.
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				return nil
+			}
+			return err
 		},
 	}
 }
