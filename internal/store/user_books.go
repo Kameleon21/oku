@@ -316,11 +316,39 @@ WHERE user_book_id IN (
 // with the given books (and their reads). A failure mid-way rolls back,
 // leaving the previous cache intact.
 func (s *Store) ReplaceUserBooksForStatus(status model.Status, books []model.UserBook) error {
+	_, err := s.replaceUserBooksForStatus(status, books, nil)
+	return err
+}
+
+// ReplaceUserBooksForStatusIfState is ReplaceUserBooksForStatus made only
+// while the state entry key holds want, and reports whether it was. The
+// entry is read in the transaction that swaps the rows, so it cannot change
+// between the check and the swap.
+func (s *Store) ReplaceUserBooksForStatusIfState(status model.Status, books []model.UserBook, key, want string) (bool, error) {
+	return s.replaceUserBooksForStatus(status, books, func(tx *sql.Tx) (bool, error) {
+		var value string
+		err := tx.QueryRow(`SELECT value FROM state WHERE key = ?`, key).Scan(&value)
+		if err != nil && err != sql.ErrNoRows {
+			return false, fmt.Errorf("get state %q: %w", key, err)
+		}
+		return value == want, nil
+	})
+}
+
+// replaceUserBooksForStatus swaps the rows unless allowed, when given, says
+// not to.
+func (s *Store) replaceUserBooksForStatus(status model.Status, books []model.UserBook, allowed func(*sql.Tx) (bool, error)) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return false, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+
+	if allowed != nil {
+		if ok, err := allowed(tx); err != nil || !ok {
+			return false, err
+		}
+	}
 
 	const deleteReads = `
 DELETE FROM user_book_reads
@@ -329,27 +357,27 @@ WHERE user_book_id IN (
 )
 `
 	if _, err := tx.Exec(deleteReads, int(status)); err != nil {
-		return fmt.Errorf("delete reads by status %d: %w", status, err)
+		return false, fmt.Errorf("delete reads by status %d: %w", status, err)
 	}
 
 	const deleteBooks = `DELETE FROM user_books WHERE status_id = ?`
 	if _, err := tx.Exec(deleteBooks, int(status)); err != nil {
-		return fmt.Errorf("delete user_books status %d: %w", status, err)
+		return false, fmt.Errorf("delete user_books status %d: %w", status, err)
 	}
 
 	for _, ub := range books {
 		if err := upsertUserBook(tx, ub); err != nil {
-			return err
+			return false, err
 		}
 		for _, r := range ub.UserBookReads {
 			if err := upsertUserBookRead(tx, r); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit replace status %d: %w", status, err)
+		return false, fmt.Errorf("commit replace status %d: %w", status, err)
 	}
-	return nil
+	return true, nil
 }

@@ -198,3 +198,39 @@ func TestAddWantToReadLeavesAnotherAccountsCacheAlone(t *testing.T) {
 		})
 	}
 }
+
+// switchingHardcover has somebody else sign in while a shelf is being read.
+type switchingHardcover struct {
+	*fakeHardcover
+	listing func()
+}
+
+func (s *switchingHardcover) ListUserBooks(ctx context.Context, statusID int) ([]api.APIUserBook, error) {
+	books, err := s.fakeHardcover.ListUserBooks(ctx, statusID)
+	s.listing()
+	return books, err
+}
+
+// The shelf read for one account must not land in a cache that became
+// another's while it was on its way.
+func TestAddWantToReadDropsAShelfReadForAPreviousOwner(t *testing.T) {
+	hc := &switchingHardcover{fakeHardcover: newFakeHardcover()} // signed in as 1
+	a := newTestAppWith(t, hc)
+	ownCache(t, a, "1")
+	hc.listing = func() {
+		if _, err := a.RememberUser(2); err != nil {
+			t.Error(err)
+		}
+	}
+
+	got, err := a.AddWantToRead(context.Background(), 42)
+	if !errors.Is(err, ErrOtherCache) || !got.Added {
+		t.Fatalf("AddWantToRead() = %+v, %v; want added and ErrOtherCache", got, err)
+	}
+	if ub, err := a.CachedUserBook(42); err != nil || ub != nil {
+		t.Errorf("cache of account 2 holds %+v, %v; want nothing", ub, err)
+	}
+	if stamp, _ := a.store.GetState(syncStateKey(model.StatusWantToRead)); stamp != "" {
+		t.Errorf("shelf marked as synced at %q", stamp)
+	}
+}

@@ -156,6 +156,14 @@ func (a *App) syncStatus(ctx context.Context, status model.Status) error {
 
 // syncStatusOnly fetches books for a status from the API and replaces cached rows for that status.
 func (a *App) syncStatusOnly(ctx context.Context, status model.Status) error {
+	return a.syncStatusFor(ctx, status, 0)
+}
+
+// syncStatusFor is syncStatusOnly for a shelf read as the account owner. It
+// returns ErrOtherCache, and leaves the cache alone, when the cache stopped
+// being that account's while Hardcover was answering: somebody else may have
+// signed in from another process. An owner of 0 skips the check.
+func (a *App) syncStatusFor(ctx context.Context, status model.Status, owner int) error {
 	if err := a.requireOnline(); err != nil {
 		return err
 	}
@@ -169,7 +177,16 @@ func (a *App) syncStatusOnly(ctx context.Context, status model.Status) error {
 	for _, ab := range apiBooks {
 		books = append(books, mapUserBook(ab))
 	}
-	if err := a.store.ReplaceUserBooksForStatus(status, books); err != nil {
+	if owner == 0 {
+		err = a.store.ReplaceUserBooksForStatus(status, books)
+	} else {
+		var replaced bool
+		replaced, err = a.store.ReplaceUserBooksForStatusIfState(status, books, userIDKey, strconv.Itoa(owner))
+		if err == nil && !replaced {
+			err = ErrOtherCache
+		}
+	}
+	if err != nil {
 		return err
 	}
 

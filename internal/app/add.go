@@ -130,10 +130,10 @@ func (a *App) AddWantToRead(ctx context.Context, bookID int) (model.AddResult, e
 	if err := a.requireCacheOf(entry.UserID); err != nil {
 		return result, err
 	}
-	return result, cmp.Or(
-		a.cacheShelfOf(ctx, result),
-		cacheRefreshed(a.updateActiveBooksForStatus(bookID, result.Status)),
-	)
+	if err := a.cacheShelfOf(ctx, entry.UserID, result); err != nil {
+		return result, err
+	}
+	return result, cacheRefreshed(a.updateActiveBooksForStatus(bookID, result.Status))
 }
 
 // addNotStarted is the error for an add given up before its insert.
@@ -171,15 +171,21 @@ func (a *App) cacheFoundBook(ctx context.Context, userID int, found model.AddRes
 	if cached || !slices.Contains(model.AllStatuses, found.Status) {
 		return nil
 	}
-	return a.cacheShelfOf(ctx, found)
+	return a.cacheShelfOf(ctx, userID, found)
 }
 
 // cacheShelfOf re-reads the shelf a book is on and makes sure the book came
-// with it: Hardcover can answer with a list from before a recent add.
-func (a *App) cacheShelfOf(ctx context.Context, book model.AddResult) error {
-	if err := a.syncStatus(ctx, book.Status); err != nil {
+// with it: Hardcover can answer with a list from before a recent add. The
+// shelf is that of the account userID, and is dropped if the cache is no
+// longer that account's by the time it arrives.
+func (a *App) cacheShelfOf(ctx context.Context, userID int, book model.AddResult) error {
+	if err := a.syncStatusFor(ctx, book.Status, userID); err != nil {
+		if errors.Is(err, ErrOtherCache) {
+			return err
+		}
 		return cacheRefreshed(err)
 	}
+	_ = a.store.PruneOrphanBooks(orphanBookMaxAgeDays)
 	cached, err := a.isCachedOn(book.BookID, book.Status)
 	if err == nil && !cached {
 		err = fmt.Errorf("book %d is not on the shelf Hardcover returned", book.BookID)
