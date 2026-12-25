@@ -15,6 +15,10 @@ import (
 // AuthError reports that the API response did not contain an authenticated user.
 type AuthError struct{}
 
+// Is makes AuthError match ErrUnauthorized: Hardcover answered, but not as
+// anybody, so the login is as useless as one refused with a 401.
+func (e *AuthError) Is(target error) bool { return target == ErrUnauthorized }
+
 func (e *AuthError) Error() string {
 	return "authentication failed: run `oku auth login` or check your Hardcover token"
 }

@@ -57,18 +57,45 @@ var ErrOffline = errors.New("Hardcover is unavailable")
 
 // MissingPermission reports whether err is Hardcover refusing requests
 // because the signed-in token lacks permissions, and if so explains which
-// ones, what they are for and how to get them, without the call-site context
+// ones oku knows, what they are for and how to get them, without the call-site context
 // wrapped around it.
 func MissingPermission(err error) (string, bool) {
-	missing := api.MissingScopes(err)
-	if len(missing) == 0 {
+	if !errors.Is(err, api.ErrInsufficientScope) {
 		return "", false
 	}
-	why := api.DescribeMissingScopes(missing)
+	why := api.DescribeMissingScopes(api.KnownScopes(api.MissingScopes(err)))
 	if remedy := api.ScopeRemedy(err); remedy != "" {
 		why += ". " + remedy
 	}
 	return why, true
+}
+
+// LoginRejected reports whether err is Hardcover refusing the login itself:
+// a token that is wrong, revoked, expired beyond refreshing, or nobody's.
+func LoginRejected(err error) bool {
+	return errors.Is(err, api.ErrUnauthorized)
+}
+
+// RateLimited reports whether err is Hardcover refusing requests because
+// there were too many. Such an error is Unreachable too.
+func RateLimited(err error) bool {
+	return errors.Is(err, api.ErrRateLimited)
+}
+
+// Unreachable reports whether err is a failure that may pass by itself: no
+// network, a timeout, or Hardcover not answering properly.
+func Unreachable(err error) bool {
+	return api.IsNetworkError(err) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// Forbidden reports whether err is Hardcover not allowing the login to do
+// something, permissions included (see MissingPermission). A request refused
+// for its shape or size, which is a 403 too, says nothing about the login.
+func Forbidden(err error) bool {
+	return errors.Is(err, api.ErrForbidden) &&
+		!errors.Is(err, api.ErrUnsupportedOp) &&
+		!errors.Is(err, api.ErrTopLevelLimit) &&
+		!errors.Is(err, api.ErrOverCapacity)
 }
 
 // Online reports whether the App can reach Hardcover. A nil App is offline.

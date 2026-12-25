@@ -35,6 +35,16 @@ var shelves = []shelf{
 	{"ignored", model.StatusIgnored},
 }
 
+// shelfName is the tools' name for a shelf, "" for one Hardcover does not have.
+func shelfName(status model.Status) string {
+	for _, s := range shelves {
+		if s.status == status {
+			return s.name
+		}
+	}
+	return ""
+}
+
 // listLibrarySchema is the schema the SDK would infer from listLibraryInput,
 // plus the allowed shelf names, which a struct tag cannot express.
 func listLibrarySchema() *jsonschema.Schema {

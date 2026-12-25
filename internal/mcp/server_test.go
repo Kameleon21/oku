@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -93,12 +94,21 @@ func connect(t *testing.T, seeds ...seed) *sdk.ClientSession {
 	return serve(t, a)
 }
 
-// serve connects an MCP client in memory to the real server over the backend.
+// serve connects an MCP client in memory to the real server over the backend,
+// with nobody logged in to Hardcover.
 func serve(t *testing.T, b okumcp.Backend) *sdk.ClientSession {
+	t.Helper()
+	return serveLogin(t, b, okumcp.Login{
+		Connect: func() (okumcp.Online, error) { return nil, errors.New("not logged in") },
+	})
+}
+
+// serveLogin is serve with the given Hardcover login.
+func serveLogin(t *testing.T, b okumcp.Backend, login okumcp.Login) *sdk.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverSide, clientSide := sdk.NewInMemoryTransports()
-	serverSession, err := okumcp.NewServer(b, "test").Connect(ctx, serverSide, nil)
+	serverSession, err := okumcp.NewServer(b, login, "test").Connect(ctx, serverSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

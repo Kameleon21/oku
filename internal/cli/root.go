@@ -131,29 +131,19 @@ func initApp() (*app.App, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
-	}
-
-	if err := config.EnsureDataDir(); err != nil {
-		return nil, fmt.Errorf("create data dir: %w", err)
-	}
-
-	dbPath, err := config.DBPath()
+	a, err := initLocalApp()
 	if err != nil {
 		return nil, err
 	}
+	return a.WithHardcover(newHardcoverClient(cred)), nil
+}
 
-	db, err := store.New(dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
-	}
-
+// newHardcoverClient creates an API client signed in with cred. Nothing is
+// sent until its first request.
+func newHardcoverClient(cred auth.Credential) *api.Client {
 	client := api.NewOAuthClient(ctx(), cred.TokenSource)
 	client.ScopeRemedy = auth.Remedy(cred.Kind)
-	return app.New(client, db, cfg), nil
+	return client
 }
 
 // initLocalApp creates an App with only the local store (no auth/API needed).

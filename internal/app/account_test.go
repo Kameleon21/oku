@@ -151,3 +151,29 @@ func TestSyncAllGoesOnWhenTheAccountCheckFails(t *testing.T) {
 		t.Fatalf("user_id = %q, want the recorded account kept", v)
 	}
 }
+
+// A caller that only reads can ask whose cache it is without losing it.
+func TestOwnsCacheLeavesAnotherAccountsLibraryAlone(t *testing.T) {
+	hc := newFakeHardcover() // signed in as 1
+	a := newTestAppWith(t, hc)
+	seedAccount(t, a, "2")
+
+	if owns, err := a.OwnsCache(t.Context()); err != nil || owns {
+		t.Fatalf("OwnsCache() = %v, %v; want false for account 2's library", owns, err)
+	}
+	if books, _ := a.CachedBooks(model.StatusRead); len(books) != 1 {
+		t.Fatalf("cached read = %+v, want Emma kept", books)
+	}
+	if v, _ := a.store.GetState(userIDKey); v != "2" {
+		t.Fatalf("user_id = %q, want the owner kept", v)
+	}
+
+	// Signing in elsewhere changes the owner under a client that stays.
+	if _, err := a.RememberUser(1); err != nil {
+		t.Fatal(err)
+	}
+	if owns, err := a.OwnsCache(t.Context()); err != nil || !owns {
+		t.Fatalf("OwnsCache() = %v, %v; want true once the library is account 1's", owns, err)
+	}
+	assertCalls(t, hc, "GetMe", "GetMe()")
+}

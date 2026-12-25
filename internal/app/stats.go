@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Kameleon21/oku/internal/model"
@@ -153,10 +151,8 @@ func (a *App) syncGoals(ctx context.Context) error {
 // cachedUserID returns the Hardcover user ID from local state, fetching and
 // caching it via the API when absent.
 func (a *App) cachedUserID(ctx context.Context) (int, error) {
-	if val, err := a.store.GetState(userIDKey); err == nil {
-		if id, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && id > 0 {
-			return id, nil
-		}
+	if id, err := a.cacheOwner(); err == nil && id > 0 {
+		return id, nil
 	}
 	if err := a.requireOnline(); err != nil {
 		return 0, err

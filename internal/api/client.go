@@ -50,11 +50,18 @@ type Client struct {
 	// *StatusError the client returns; see ScopeRemedy.
 	ScopeRemedy string
 
-	gql *graphql.Client
+	// Limiter spaces this client's requests. Clients given the same one count
+	// as one towards the rate limit; nil gives the client its own.
+	Limiter *Limiter
 
-	// Simple rate limiter: lastReq holds when the most recently reserved
-	// request goes out, so throttle can space requests one second apart.
-	// 60 req/min = 1 per second is a safe margin.
+	gql *graphql.Client
+	own Limiter
+}
+
+// Limiter is a simple rate limiter: lastReq holds when the most recently
+// reserved request goes out, so requests can be spaced one second apart.
+// 60 req/min = 1 per second is a safe margin. The zero value is ready to use.
+type Limiter struct {
 	mu      sync.Mutex
 	lastReq time.Time
 }
@@ -280,22 +287,30 @@ func remaining(ctx context.Context) time.Duration {
 	return time.Until(deadline)
 }
 
-// throttle spaces requests at least minRequestInterval apart to respect the
+// throttle waits for this client's turn to send a request.
+func (c *Client) throttle(ctx context.Context) error {
+	if c.Limiter != nil {
+		return c.Limiter.wait(ctx)
+	}
+	return c.own.wait(ctx)
+}
+
+// wait spaces requests at least minRequestInterval apart to respect the
 // 60 req/min rate limit. The slot is reserved under the lock and the wait
 // happens outside it, so concurrent callers queue up rather than blocking each
 // other, and a cancelled context aborts the wait.
-func (c *Client) throttle(ctx context.Context) error {
-	c.mu.Lock()
+func (l *Limiter) wait(ctx context.Context) error {
+	l.mu.Lock()
 	var wait time.Duration
-	if !c.lastReq.IsZero() {
-		if elapsed := time.Since(c.lastReq); elapsed < minRequestInterval {
+	if !l.lastReq.IsZero() {
+		if elapsed := time.Since(l.lastReq); elapsed < minRequestInterval {
 			wait = minRequestInterval - elapsed
 		}
 	}
 	// Record when the request will actually go out, so a backoff that already
 	// covered the interval does not trigger a second full wait.
-	c.lastReq = time.Now().Add(wait)
-	c.mu.Unlock()
+	l.lastReq = time.Now().Add(wait)
+	l.mu.Unlock()
 
 	if wait <= 0 {
 		return nil
