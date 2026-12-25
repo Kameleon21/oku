@@ -37,7 +37,7 @@ func (a *App) SearchBooks(ctx context.Context, query string, limit int, mode mod
 		}
 	}
 
-	// Enrich search hits with ratings/engagement metadata when available.
+	// Enrich search hits with ratings and the release year when available.
 	byID, err := a.hc.GetBookRatingsByIDs(ctx, ids)
 	if err != nil {
 		// Keep search usable even if enrichment query fails.
@@ -54,6 +54,9 @@ func (a *App) SearchBooks(ctx context.Context, query string, limit int, mode mod
 		}
 		if results[i].Ratings <= 0 && meta.RatingsCount > 0 {
 			results[i].Ratings = meta.RatingsCount
+		}
+		if released, ok := parseAPITime(meta.ReleaseDate); ok {
+			results[i].Year = released.Year()
 		}
 	}
 

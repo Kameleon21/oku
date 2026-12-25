@@ -71,6 +71,24 @@ func MissingPermission(err error) (string, bool) {
 	return why, true
 }
 
+// LoginRejected reports whether err is Hardcover refusing the login itself:
+// a token that is wrong, revoked or expired beyond refreshing.
+func LoginRejected(err error) bool {
+	return errors.Is(err, api.ErrUnauthorized)
+}
+
+// RateLimited reports whether err is Hardcover refusing requests because
+// there were too many. Such an error is Unreachable too.
+func RateLimited(err error) bool {
+	return errors.Is(err, api.ErrRateLimited)
+}
+
+// Unreachable reports whether err is a failure that may pass by itself: no
+// network, a timeout, or Hardcover not answering properly.
+func Unreachable(err error) bool {
+	return api.IsNetworkError(err)
+}
+
 // Online reports whether the App can reach Hardcover. A nil App is offline.
 func (a *App) Online() bool {
 	return a != nil && a.hc != nil

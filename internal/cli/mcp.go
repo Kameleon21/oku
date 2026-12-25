@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/Kameleon21/oku/internal/app"
 	"github.com/Kameleon21/oku/internal/config"
 	okumcp "github.com/Kameleon21/oku/internal/mcp"
 	"github.com/Kameleon21/oku/internal/tui"
@@ -32,7 +33,9 @@ Register it once, for example in Claude Code:
 
   claude mcp add --scope user oku -- oku mcp
 
-The tools it offers read oku's local data and need no Hardcover login.`,
+Most of its tools read oku's local data and need no Hardcover login. Searching
+Hardcover uses the login from "oku auth login"; logging in while the server is
+running is enough, without restarting it.`,
 		Args: cobra.NoArgs,
 		// Replaces the root's hook, which loads the config to apply its
 		// theme: the server draws nothing, and a bad theme must not stop it.
@@ -58,7 +61,7 @@ The tools it offers read oku's local data and need no Hardcover login.`,
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			err = okumcp.Run(ctx, a, version, &sdk.IOTransport{
+			err = okumcp.Run(ctx, a, mcpLogin(a), version, &sdk.IOTransport{
 				Reader: io.NopCloser(cmd.InOrStdin()),
 				Writer: nopWriteCloser{cmd.OutOrStdout()},
 			})
@@ -69,6 +72,21 @@ The tools it offers read oku's local data and need no Hardcover login.`,
 			}
 			return err
 		},
+	}
+}
+
+// mcpLogin lets the server reach Hardcover with oku's stored login, over the
+// store a already has open. Each connection reads the login afresh.
+func mcpLogin(a *app.App) okumcp.Login {
+	return okumcp.Login{
+		Connect: func() (okumcp.Online, error) {
+			client, err := hardcoverClient()
+			if err != nil {
+				return nil, err
+			}
+			return a.WithHardcover(client), nil
+		},
+		RejectedHint: errorHint,
 	}
 }
 

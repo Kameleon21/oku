@@ -39,6 +39,13 @@ func New(hc Hardcover, db *store.Store, cfg config.Config) *App {
 	}
 }
 
+// WithHardcover returns an App that reaches Hardcover through hc and shares
+// a's local store, leaving a as it is. The store is still one: close either
+// App, not both.
+func (a *App) WithHardcover(hc Hardcover) *App {
+	return New(hc, a.store, a.cfg)
+}
+
 // Close releases the local store.
 func (a *App) Close() error {
 	if a == nil || a.store == nil {

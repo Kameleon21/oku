@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,18 +15,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Kameleon21/oku/internal/app"
+	"github.com/Kameleon21/oku/internal/auth"
 	"github.com/Kameleon21/oku/internal/config"
 	"github.com/zalando/go-keyring"
+	"golang.org/x/oauth2"
 )
 
 // mcpHandshake is what an MCP client writes to a stdio server when it starts
 // and uses it: the initialize request, the initialized notification, a
-// tools/list and one tool call.
+// tools/list, and a call of a local tool and of one that needs Hardcover.
 const mcpHandshake = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reading_time","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_books","arguments":{"query":"dune"}}}
 `
+
+// mcpAnswers is how many of those messages the server answers.
+const mcpAnswers = 4
 
 // mcpRun is one `oku mcp` process as its client sees it.
 type mcpRun struct {
@@ -37,16 +45,18 @@ type mcpRun struct {
 
 // startMCP runs `oku mcp` through the root command the way an MCP client
 // does: it writes the handshake to the server's standard input and reads
-// standard output until all three requests are answered. It then ends the session by
-// calling hangUp, which gets the server's input and the cancel function of
-// its context, and waits for the command to return by itself.
+// standard output until every request is answered. It then ends the session by calling
+// hangUp, which gets the server's input and the cancel function of its
+// context, and waits for the command to return by itself.
 //
-// The keychain is the mock one and the process's real standard output is
+// The keychain is the mock one, empty, and HARDCOVER_TOKEN is unset, so
+// nobody is logged in and nothing can reach Hardcover. The process's real standard output is
 // swapped for a file, so a stray print anywhere below the command shows up
 // in leaked instead of going unnoticed.
 func startMCP(t *testing.T, hangUp func(stdin io.Closer, cancel context.CancelFunc)) mcpRun {
 	t.Helper()
 	keyring.MockInit()
+	t.Setenv("HARDCOVER_TOKEN", "")
 
 	realStdout := os.Stdout
 	capture, err := os.CreateTemp(t.TempDir(), "stdout")
@@ -83,7 +93,7 @@ func startMCP(t *testing.T, hangUp func(stdin io.Closer, cancel context.CancelFu
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			lines = append(lines, scanner.Text())
-			if len(lines) == 3 {
+			if len(lines) == mcpAnswers {
 				break
 			}
 		}
@@ -165,12 +175,11 @@ func assertOnlyProtocol(t *testing.T, run mcpRun) {
 
 func TestMCPServesReadingTimeOverStdioWithoutALogin(t *testing.T) {
 	isolateConfig(t)
-	t.Setenv("HARDCOVER_TOKEN", "")
 
 	run := runMCP(t)
 
-	if len(run.lines) != 3 {
-		t.Fatalf("got %d messages, want 3 (initialize, tools/list, tools/call): %q", len(run.lines), run.lines)
+	if len(run.lines) != mcpAnswers {
+		t.Fatalf("got %d messages, want %d (initialize, tools/list, two tools/call): %q", len(run.lines), mcpAnswers, run.lines)
 	}
 	if !strings.Contains(run.lines[1], `"name":"reading_time"`) {
 		t.Errorf("tools/list does not offer reading_time: %s", run.lines[1])
@@ -216,4 +225,52 @@ func TestMCPStoppedBySignalIsNotAFailure(t *testing.T) {
 		t.Errorf("being told to stop is reported as an error: %v", run.err)
 	}
 	assertOnlyProtocol(t, run)
+}
+
+func TestMCPSearchWithoutALoginNamesTheLoginCommand(t *testing.T) {
+	isolateConfig(t)
+
+	run := runMCP(t)
+
+	if len(run.lines) != mcpAnswers {
+		t.Fatalf("got %d messages, want %d: %q", len(run.lines), mcpAnswers, run.lines)
+	}
+	if call := run.lines[3]; !strings.Contains(call, `"isError":true`) || !strings.Contains(call, "oku auth login") {
+		t.Errorf("search_books while logged out does not name the login command: %s", call)
+	}
+	if run.stderr != "" {
+		t.Errorf("a clean session wrote to stderr: %q", run.stderr)
+	}
+}
+
+// Logging in happens in another process while the server runs, so every
+// attempt to connect has to read the keychain again.
+func TestMCPLoginSeesACredentialStoredLater(t *testing.T) {
+	isolateConfig(t)
+	keyring.MockInit()
+	t.Setenv("HARDCOVER_TOKEN", "")
+	a, err := localApp(config.Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	login := mcpLogin(a)
+
+	if _, err := login.Connect(); !errors.Is(err, auth.ErrNotLoggedIn) {
+		t.Fatalf("connect while logged out: err = %v, want ErrNotLoggedIn", err)
+	}
+	if err := auth.SetToken(&oauth2.Token{AccessToken: "hc_pat_x", TokenType: "Bearer"}); err != nil {
+		t.Fatal(err)
+	}
+	// Building the client sends nothing.
+	online, err := login.Connect()
+	if err != nil {
+		t.Fatalf("connect after logging in: %v", err)
+	}
+	if !online.(*app.App).Online() {
+		t.Error("the connected backend is offline")
+	}
+	if a.Online() {
+		t.Error("connecting changed the local app under tools already using it")
+	}
 }

@@ -1,6 +1,6 @@
 // Package mcp serves oku's data to AI assistants over the Model Context
 // Protocol. It is a front door beside the CLI and the dashboard: every tool
-// is written against Backend and nothing else.
+// is written against Backend, plus Online for the ones that need Hardcover.
 package mcp
 
 import (
@@ -12,8 +12,8 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Backend is what the tools need from the app, in the server's own terms.
-// *app.App is the production backend.
+// Backend is what the tools need from oku's local data, in the server's own
+// terms. *app.App is the production backend.
 type Backend interface {
 	// TimerBreakdown sums the timer sessions of the last weeks calendar
 	// weeks, the current one included.
@@ -22,13 +22,18 @@ type Backend interface {
 	TimerList(limit int) ([]model.ReadingSession, error)
 	// CachedBooks returns a shelf from the local cache, without the network.
 	CachedBooks(status model.Status) ([]model.UserBook, error)
+	// CachedUserBook returns the cached library entry for a book, nil when it
+	// is not in the cached library.
+	CachedUserBook(bookID int) (*model.UserBook, error)
 	// ShelfSyncedAt is when that shelf was last synced, zero when never.
 	ShelfSyncedAt(status model.Status) (time.Time, error)
 }
 
-// NewServer builds the MCP server with every tool registered. version is
-// oku's own, reported to the client.
-func NewServer(b Backend, version string) *sdk.Server {
+// NewServer builds the MCP server with every tool registered. login is not
+// used until a tool needs Hardcover. version is oku's own, reported to the
+// client.
+func NewServer(b Backend, login Login, version string) *sdk.Server {
+	h := &hardcover{login: login}
 	s := sdk.NewServer(&sdk.Implementation{Name: "oku", Title: "oku", Version: version}, nil)
 
 	sdk.AddTool(s, &sdk.Tool{
@@ -65,19 +70,35 @@ func NewServer(b Backend, version string) *sdk.Server {
 		Annotations: readOnly("Library shelf"),
 	}, listLibrary(b))
 
+	sdk.AddTool(s, &sdk.Tool{
+		Name: "search_books",
+		Description: "Search Hardcover's public book catalogue by title or author. Use it to find a " +
+			"book's book_id, which is what other tools take, and to check whether the user already has " +
+			"the book: shelf is the user's own shelf it is on. shelf comes from oku's local copy of the " +
+			"library, which is only as new as the last sync, so a book without one may still have been " +
+			"added elsewhere since. Needs a network connection and the user to be logged in to oku.",
+		Annotations: readOnlyOnline("Search books"),
+	}, searchBooks(b, h))
+
 	return s
 }
 
 // Run serves one client over the given transport until it disconnects or ctx
 // is cancelled.
-func Run(ctx context.Context, b Backend, version string, t sdk.Transport) error {
-	return NewServer(b, version).Run(ctx, t)
+func Run(ctx context.Context, b Backend, login Login, version string, t sdk.Transport) error {
+	return NewServer(b, login, version).Run(ctx, t)
 }
 
 // readOnly marks a tool that only reads oku's own local data.
 func readOnly(title string) *sdk.ToolAnnotations {
 	closed := false
 	return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &closed}
+}
+
+// readOnlyOnline marks a tool that only reads, but from Hardcover.
+func readOnlyOnline(title string) *sdk.ToolAnnotations {
+	open := true
+	return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &open}
 }
 
 // optionalInt is an optional numeric argument between 1 and highest. Only a

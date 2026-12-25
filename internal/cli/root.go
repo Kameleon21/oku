@@ -127,33 +127,27 @@ func errorHint(err error) string {
 
 // initApp creates the App instance (API client + store + config).
 func initApp() (*app.App, error) {
+	client, err := hardcoverClient()
+	if err != nil {
+		return nil, err
+	}
+	a, err := initLocalApp()
+	if err != nil {
+		return nil, err
+	}
+	return a.WithHardcover(client), nil
+}
+
+// hardcoverClient creates an API client signed in with the current login.
+// Nothing is sent until its first request.
+func hardcoverClient() (*api.Client, error) {
 	cred, err := auth.Current(ctx())
 	if err != nil {
 		return nil, err
 	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
-	}
-
-	if err := config.EnsureDataDir(); err != nil {
-		return nil, fmt.Errorf("create data dir: %w", err)
-	}
-
-	dbPath, err := config.DBPath()
-	if err != nil {
-		return nil, err
-	}
-
-	db, err := store.New(dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
-	}
-
 	client := api.NewOAuthClient(ctx(), cred.TokenSource)
 	client.ScopeRemedy = auth.Remedy(cred.Kind)
-	return app.New(client, db, cfg), nil
+	return client, nil
 }
 
 // initLocalApp creates an App with only the local store (no auth/API needed).
