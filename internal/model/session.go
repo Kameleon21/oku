@@ -41,3 +41,26 @@ type WeeklyStats struct {
 	Sessions   int    // total number of sessions
 	LongestDay int    // index of day with most reading
 }
+
+// TimerBreakdown is a period's timer minutes split by book and by date. All of
+// it comes from the same sessions, so the parts add up to the totals.
+type TimerBreakdown struct {
+	WeeklyStats
+	Books       []BookMinutes // sessions with a book, most minutes first
+	WithoutBook int           // minutes of sessions with no book
+	Dates       []DateMinutes // dates with minutes, oldest first
+}
+
+// BookMinutes is one book's share of a period.
+type BookMinutes struct {
+	BookID   int
+	Title    string // empty when the book is not cached
+	Minutes  int
+	Sessions int
+}
+
+// DateMinutes is one local calendar date's share of a period.
+type DateMinutes struct {
+	Date    string // YYYY-MM-DD
+	Minutes int
+}
