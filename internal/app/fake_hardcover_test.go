@@ -133,12 +133,11 @@ func (f *fakeHardcover) LibraryEntry(ctx context.Context, bookID int) (api.Libra
 	if err := f.record("LibraryEntry", bookID); err != nil {
 		return api.LibraryEntry{}, err
 	}
-	entry := api.LibraryEntry{Book: &api.LibraryEntryBook{ID: bookID, Title: fmt.Sprintf("Book %d", bookID)}}
+	entry := api.LibraryEntry{UserID: f.userID, Book: &api.LibraryEntryBook{ID: bookID, Title: fmt.Sprintf("Book %d", bookID)}}
 	for status, books := range f.userBooks {
 		for _, b := range books {
 			if b.Book.ID == bookID {
-				id := int(status)
-				entry.StatusID = &id
+				entry.Shelved = &api.ShelvedBook{BookID: bookID, StatusID: int(status)}
 			}
 		}
 	}

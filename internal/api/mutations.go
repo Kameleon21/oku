@@ -32,6 +32,10 @@ func (c *Client) InsertUserBook(ctx context.Context, bookID int, statusID int) (
 
 	r := resp.InsertUserBook
 	if r.Error != nil && *r.Error != "" {
+		// An error next to a record is no refusal: something was written.
+		if r.ID != nil || r.UserBook != nil {
+			return 0, fmt.Errorf("InsertUserBook: a record came back with an error: %s", *r.Error)
+		}
 		return 0, fmt.Errorf("InsertUserBook: %w", &RefusedError{Reason: *r.Error})
 	}
 	if r.UserBook == nil {

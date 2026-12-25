@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,13 +17,14 @@ import (
 
 func TestLibraryEntry(t *testing.T) {
 	for name, tc := range map[string]struct {
-		body   string
-		status int // 0 when not in the library
-		title  string
+		body  string
+		mine  *ShelvedBook // nil when not in the library
+		title string
 	}{
-		"on a shelf":     {`{"permission_check":[],"me":[{"user_books":[{"status_id":3}]}],"books_by_pk":{"id":7,"title":"Dune","canonical_id":null}}`, 3, "Dune"},
-		"not in library": {`{"permission_check":[],"me":[{"user_books":[]}],"books_by_pk":{"id":7,"title":"Dune","canonical_id":null}}`, 0, "Dune"},
-		"no such book":   {`{"permission_check":[],"me":[{"user_books":[]}],"books_by_pk":null}`, 0, ""},
+		"on a shelf":      {`{"permission_check":[],"me":[{"id":5,"user_books":[{"book_id":7,"status_id":3}]}],"books_by_pk":{"id":7,"title":"Dune","canonical_id":null}}`, &ShelvedBook{7, 3}, "Dune"},
+		"under an old id": {`{"permission_check":[],"me":[{"id":5,"user_books":[{"book_id":4,"status_id":1}]}],"books_by_pk":{"id":7,"title":"Dune","canonical_id":null}}`, &ShelvedBook{4, 1}, "Dune"},
+		"not in library":  {`{"permission_check":[],"me":[{"id":5,"user_books":[]}],"books_by_pk":{"id":7,"title":"Dune","canonical_id":null}}`, nil, "Dune"},
+		"no such book":    {`{"permission_check":[],"me":[{"id":5,"user_books":[]}],"books_by_pk":null}`, nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var query readerRequest
@@ -36,8 +38,11 @@ func TestLibraryEntry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (got.StatusID == nil) != (tc.status == 0) || got.StatusID != nil && *got.StatusID != tc.status {
-				t.Errorf("status = %v, want %d", got.StatusID, tc.status)
+			if !reflect.DeepEqual(got.Shelved, tc.mine) || got.UserID != 5 {
+				t.Errorf("entry = %+v of user %d, want %+v of user 5", got.Shelved, got.UserID, tc.mine)
+			}
+			if !strings.Contains(query.Query, "canonical_id: { _eq: $id }") {
+				t.Errorf("the query does not look for merged duplicates: %s", query.Query)
 			}
 			if (got.Book == nil) != (tc.title == "") || got.Book != nil && got.Book.Title != tc.title {
 				t.Errorf("book = %+v, want %q", got.Book, tc.title)
@@ -48,6 +53,33 @@ func TestLibraryEntry(t *testing.T) {
 				t.Errorf("query = %s %s", query.Query, query.Variables)
 			}
 		})
+	}
+}
+
+// "Not in the library" leads to an insert, so it has to be said, not implied.
+func TestLibraryEntryRefusesAnAnswerWithoutTheLibrary(t *testing.T) {
+	for _, me := range []string{`[{}]`, `[{"id":5}]`, `[{"id":5,"user_books":null}]`} {
+		c, srv := testClientForServer(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"data":{"permission_check":[],"me":%s,"books_by_pk":{"id":7,"title":"Dune","canonical_id":null}}}`, me)
+		})
+		if got, err := c.LibraryEntry(t.Context(), 7); err == nil {
+			t.Errorf("me = %s: read as %+v, want an error", me, got)
+		}
+		srv.Close()
+	}
+}
+
+// An answer with both an error and a record means something was written.
+func TestInsertUserBookErrorWithARecordIsNotARefusal(t *testing.T) {
+	for _, record := range []string{`"id":100,"user_book":null`, `"id":null,"user_book":{"id":100}`} {
+		c, srv := testClientForServer(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"data":{"insert_user_book":{%s,"error":"odd"}}}`, record)
+		})
+		var refused *RefusedError
+		if _, err := c.InsertUserBook(t.Context(), 7, 1); err == nil || errors.As(err, &refused) {
+			t.Errorf("%s: err = %v, want an error that is no refusal", record, err)
+		}
+		srv.Close()
 	}
 }
 

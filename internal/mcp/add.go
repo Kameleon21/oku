@@ -11,16 +11,18 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// addTimeout bounds a whole call. The check has its own, shorter limit, so
-// the insert is never sent with no time left to hear the answer.
+// addTimeout bounds a whole call, waiting for another add included.
+// AddWantToRead stops short of the insert when too little of it is left.
 const addTimeout = 40 * time.Second
 
 // Calling again is the way to find out because add_book asks Hardcover first.
 // list_library would mislead here: it reads oku's local copy, which does not
-// have the book whether or not it was added.
+// have the book whether or not it was added. The wait is for an insert that
+// Hardcover is still working on: a check made before it lands finds nothing,
+// and the book would be added twice.
 const addUnconfirmed = toolError("It is not known whether the book was added: Hardcover did not confirm it. " +
-	"To find out, call add_book again with the same book_id. " +
-	"It checks Hardcover first and does not add a book that is already there.")
+	"Wait about a minute, then call add_book again with the same book_id: it checks Hardcover first. " +
+	"Do not call it sooner, because the first add may still be under way and the book could be added twice.")
 
 type addBookInput struct {
 	BookID int `json:"book_id" jsonschema:"Hardcover book id, taken from a search_books result"`
@@ -28,7 +30,7 @@ type addBookInput struct {
 
 type addBookOutput struct {
 	Added   bool   `json:"added" jsonschema:"True when this call added the book; false when it was already in the library and nothing was changed"`
-	BookID  int    `json:"book_id" jsonschema:"Hardcover book id"`
+	BookID  int    `json:"book_id" jsonschema:"The book's Hardcover id in the library; for a book Hardcover merged this can be its older id"`
 	Title   string `json:"title,omitempty" jsonschema:"Book title, absent when unknown"`
 	Shelf   string `json:"shelf,omitempty" jsonschema:"The shelf the book is on now, named as in list_library"`
 	Warning string `json:"warning,omitempty" jsonschema:"Set when the result stands but oku's local copy of the library is behind"`
@@ -44,11 +46,11 @@ func addBook(login Login) sdk.ToolHandlerFor[addBookInput, addBookOutput] {
 		ctx, cancel := context.WithTimeout(ctx, addTimeout)
 		defer cancel()
 		var result model.AddResult
-		var stale bool
+		var cacheErr error
 		err := login.do(func(online Online) (err error) {
 			result, err = online.AddWantToRead(ctx, in.BookID)
 			if errors.Is(err, app.ErrCacheRefresh) {
-				stale, err = true, nil
+				cacheErr, err = err, nil
 			}
 			return addWording(err)
 		})
@@ -61,11 +63,16 @@ func addBook(login Login) sdk.ToolHandlerFor[addBookInput, addBookOutput] {
 
 		out := addBookOutput{
 			Added:  result.Added,
-			BookID: in.BookID,
+			BookID: result.BookID,
 			Title:  result.Title,
 			Shelf:  shelfName(result.Status),
 		}
-		if stale {
+		switch {
+		case errors.Is(cacheErr, app.ErrOtherCache):
+			out.Warning = "oku's local library belongs to a different login, or has not been synced for this one, so it " +
+				"was left as it is and list_library does not reflect this book. Do not add it again; ask the user " +
+				"to run `oku sync` with the same login as this server."
+		case cacheErr != nil:
 			out.Warning = "oku's local copy of the library could not be refreshed, so list_library and the oku app " +
 				"may not show this book where it is yet. Do not add it again; ask the user to run `oku sync`."
 		}
@@ -83,6 +90,8 @@ func addWording(err error) error {
 		return toolError("Hardcover has no book with this book_id. Use a book_id from search_books.")
 	case errors.As(err, &merged):
 		return toolError(fmt.Sprintf("Hardcover merged this book into another one. Use book_id %d instead.", merged.Into))
+	case errors.Is(err, app.ErrAddNoTime):
+		return toolError("There was not enough time left to add it safely, because Hardcover was slow or other adds came first. It can be tried again.")
 	case errors.Is(err, app.ErrAddRefused):
 		return toolError("Hardcover refused to add it.")
 	}

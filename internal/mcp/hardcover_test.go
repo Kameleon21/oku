@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Kameleon21/oku/internal/api"
+	"github.com/Kameleon21/oku/internal/app"
 )
 
 // A tool that writes has to say something else about a lost connection than
@@ -23,5 +24,11 @@ func TestDoKeepsAToolsOwnWording(t *testing.T) {
 	err = login.do(func(Online) error { return lost })
 	if err == nil || strings.Contains(strings.ToLower(err.Error()), "again") {
 		t.Errorf("err = %v, which tells any tool, a writing one too, to try again", err)
+	}
+}
+
+func TestAddWordingWhenTimeRanOut(t *testing.T) {
+	if got := addWording(app.ErrAddNoTime).Error(); !strings.Contains(got, "not enough time") {
+		t.Errorf("wording = %q", got)
 	}
 }

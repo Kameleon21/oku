@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,47 +33,77 @@ type fakeLibrary struct {
 	// lost makes a failing insert take effect all the same, as when only
 	// the answer goes missing.
 	lost bool
-	// slow is how long an insert takes to arrive.
+	// slow is how long each request takes, unless its context ends first.
 	slow time.Duration
+	// lag is how many checks still miss an insert, and listLags makes the
+	// shelf lists miss it too.
+	lag      int
+	listLags bool
+	landing  map[int]int // book id to the checks left before it shows
+	user     int         // the account signed in; 0 stands for cacheOwner
+}
+
+func (f *fakeLibrary) wait(ctx context.Context) error {
+	select {
+	case <-time.After(f.slow):
+		return nil
+	case <-ctx.Done():
+		return &api.NetworkError{Err: ctx.Err()}
+	}
 }
 
 func newLibrary() *fakeLibrary {
-	return &fakeLibrary{books: map[int]string{1: "Dune", 2: "Emma"}, merged: map[int]int{}, shelves: map[int]model.Status{}}
+	return &fakeLibrary{books: map[int]string{1: "Dune", 2: "Emma"}, merged: map[int]int{}, shelves: map[int]model.Status{}, landing: map[int]int{}}
 }
 
-func (f *fakeLibrary) LibraryEntry(_ context.Context, id int) (api.LibraryEntry, error) {
+func (f *fakeLibrary) LibraryEntry(ctx context.Context, id int) (api.LibraryEntry, error) {
+	if err := f.wait(ctx); err != nil {
+		return api.LibraryEntry{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "lookup")
 	if f.lookupErr != nil {
 		return api.LibraryEntry{}, f.lookupErr
 	}
-	var entry api.LibraryEntry
+	entry := api.LibraryEntry{UserID: cmp.Or(f.user, cacheOwner)}
 	if title, ok := f.books[id]; ok {
 		entry.Book = &api.LibraryEntryBook{ID: id, Title: title}
 		if into, ok := f.merged[id]; ok {
 			entry.Book.CanonicalID = &into
 		}
 	}
-	if status, ok := f.shelves[id]; ok {
-		n := int(status)
-		entry.StatusID = &n
+	for shelved, status := range f.shelves {
+		if shelved != id && f.merged[shelved] != id {
+			continue
+		}
+		if f.landing[shelved] > 0 {
+			f.landing[shelved]--
+			continue
+		}
+		entry.Shelved = &api.ShelvedBook{BookID: shelved, StatusID: int(status)}
 	}
 	return entry, nil
 }
 
-func (f *fakeLibrary) InsertUserBook(_ context.Context, id, status int) (int, error) {
-	time.Sleep(f.slow)
+func (f *fakeLibrary) InsertUserBook(ctx context.Context, id, status int) (int, error) {
+	if err := f.wait(ctx); err != nil {
+		return 0, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "insert")
 	if f.insertErr == nil || f.lost {
 		f.shelves[id] = model.Status(status)
+		f.landing[id] = f.lag
 	}
 	return 100 + id, f.insertErr
 }
 
-func (f *fakeLibrary) ListUserBooks(_ context.Context, status int) ([]api.APIUserBook, error) {
+func (f *fakeLibrary) ListUserBooks(ctx context.Context, status int) ([]api.APIUserBook, error) {
+	if err := f.wait(ctx); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "list")
@@ -81,7 +112,7 @@ func (f *fakeLibrary) ListUserBooks(_ context.Context, status int) ([]api.APIUse
 	}
 	var out []api.APIUserBook
 	for id, s := range f.shelves {
-		if int(s) == status {
+		if int(s) == status && !f.listLags {
 			out = append(out, api.APIUserBook{ID: 100 + id, StatusID: status, Book: api.APIBook{ID: id, Title: f.books[id]}})
 		}
 	}
@@ -258,7 +289,7 @@ func TestAddBookUnclearFailureIsSettledByCallingAgain(t *testing.T) {
 
 			_, res := add(t, cs, 1)
 			msg := errorText(t, res)
-			for _, want := range []string{"not known whether", "add_book again", "same book_id"} {
+			for _, want := range []string{"not known whether", "Wait about a minute", "add_book again", "same book_id"} {
 				if !strings.Contains(msg, want) {
 					t.Errorf("error %q does not say %q", msg, want)
 				}
@@ -370,10 +401,10 @@ func TestOnlyAddBookIsListedAsMakingChanges(t *testing.T) {
 			continue
 		}
 		found = true
-		if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || !a.IdempotentHint || a.OpenWorldHint == nil || !*a.OpenWorldHint {
-			t.Errorf("add_book annotations = %+v, want a repeatable, additive change to the open world", a)
+		if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint || a.OpenWorldHint == nil || !*a.OpenWorldHint {
+			t.Errorf("add_book annotations = %+v, want an additive change to the open world, not to be repeated freely", a)
 		}
-		for _, want := range []string{"search_books", "want-to-read", "never moves"} {
+		for _, want := range []string{"search_books", "want-to-read", "never moves", "wait about a minute"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("description does not say %q: %s", want, tool.Description)
 			}
@@ -382,4 +413,82 @@ func TestOnlyAddBookIsListedAsMakingChanges(t *testing.T) {
 	if !found {
 		t.Error("add_book is not listed")
 	}
+}
+
+// Why the assistant is told to wait: an insert Hardcover has not finished is
+// invisible to the check, and calling again too soon adds the book twice.
+func TestAddBookCalledAgainTooSoonCannotSeeTheFirstAdd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lag  int // checks made before the first insert has landed
+		sent []string
+	}{
+		"at once":       {1, []string{"lookup", "insert", "lookup", "insert"}},
+		"after waiting": {0, []string{"lookup", "insert", "lookup", "list"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hc := newLibrary()
+			hc.insertErr, hc.lost, hc.lag = &api.NetworkError{Err: errors.New("timeout")}, true, tc.lag
+			cs := connectOnline(t, &hardcoverLogin{hc: hc})
+
+			for range 2 {
+				add(t, cs, 1)
+			}
+
+			assertSent(t, hc, tc.sent...)
+		})
+	}
+}
+
+func TestAddBookFindsABookUnderItsOldID(t *testing.T) {
+	hc := newLibrary()
+	hc.merged[1] = 2
+	hc.shelves[1] = model.StatusRead
+	cs := connectOnline(t, &hardcoverLogin{hc: hc})
+
+	got, res := add(t, cs, 2)
+
+	assertAdded(t, got, res, false, "Emma", "read")
+	if got.BookID != 1 || got.Warning != "" || !shelfHolds(t, cs, "read", got.BookID) {
+		t.Errorf("result = %+v, want the id list_library knows the book by", got)
+	}
+	assertSent(t, hc, "lookup", "list")
+}
+
+func TestAddBookWarnsWhenTheShelfCameBackWithoutTheBook(t *testing.T) {
+	for name, onHardcover := range map[string]bool{"after adding": false, "already in the library": true} {
+		t.Run(name, func(t *testing.T) {
+			hc := newLibrary()
+			hc.listLags = true
+			if onHardcover {
+				hc.shelves[1] = model.StatusWantToRead
+			}
+			cs := connectOnline(t, &hardcoverLogin{hc: hc})
+
+			got, res := add(t, cs, 1)
+
+			assertAdded(t, got, res, !onHardcover, "Dune", "want_to_read")
+			if !strings.Contains(got.Warning, "oku sync") {
+				t.Errorf("warning = %q, though list_library lacks the book", got.Warning)
+			}
+		})
+	}
+}
+
+func TestAddBookKeepsBooksOutOfAnotherAccountsLibrary(t *testing.T) {
+	hc := newLibrary()
+	hc.user = 2
+	cs := connectOnline(t, &hardcoverLogin{hc: hc}, onShelf(2, model.StatusWantToRead, "Emma"))
+
+	got, res := add(t, cs, 1)
+
+	assertAdded(t, got, res, true, "Dune", "want_to_read")
+	for _, want := range []string{"different login", "oku sync", "same login as this server"} {
+		if !strings.Contains(got.Warning, want) {
+			t.Errorf("warning %q does not say %q", got.Warning, want)
+		}
+	}
+	if shelfHolds(t, cs, "want_to_read", 1) || !shelfHolds(t, cs, "want_to_read", 2) {
+		t.Error("the other account's cached shelf was changed")
+	}
+	assertSent(t, hc, "lookup", "insert")
 }

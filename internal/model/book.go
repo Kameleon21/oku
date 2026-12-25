@@ -308,6 +308,7 @@ type SearchResult struct {
 
 // AddResult is the outcome of adding a book to the library.
 type AddResult struct {
+	BookID int    // as the library has it, which for a merged book may be the old ID
 	Added  bool   // false when the book was already in the library
 	Title  string // "" when unknown
 	Status Status // the shelf the book is on now

@@ -85,8 +85,9 @@ func NewServer(b Backend, login Login, version string) *sdk.Server {
 		Description: "Add a book to the user's want-to-read shelf on Hardcover. Take the book_id from a " +
 			"search_books result, and make sure it is the book the user meant. It only ever adds to " +
 			"want-to-read: it never moves or changes a book that is already in the library, on any shelf, " +
-			"but returns added=false and the shelf the book is on. That also makes it safe to call again " +
-			"with the same book_id. Needs a network connection and the user to be logged in to oku.",
+			"but returns added=false and the shelf the book is on. If a call fails without saying whether the " +
+			"book was added, wait about a minute before calling again with the same book_id, so that the " +
+			"check can see the first add. Needs a network connection and the user to be logged in to oku.",
 		Annotations: addsOnline("Add to want-to-read"),
 	}, addBook(login))
 
@@ -105,11 +106,13 @@ func readOnly(title string) *sdk.ToolAnnotations {
 	return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &closed}
 }
 
-// addsOnline marks a tool that adds to the user's Hardcover library, and
-// nothing more when called again with the same arguments.
+// addsOnline marks a tool that adds to the user's Hardcover library. It is
+// not declared idempotent, although it checks before adding: a client may take
+// that as leave to repeat a call at once, and the check cannot see an earlier
+// add that Hardcover is still working on.
 func addsOnline(title string) *sdk.ToolAnnotations {
 	destructive, open := false, true
-	return &sdk.ToolAnnotations{Title: title, DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: &open}
+	return &sdk.ToolAnnotations{Title: title, DestructiveHint: &destructive, OpenWorldHint: &open}
 }
 
 // readOnlyOnline marks a tool that only reads, but from Hardcover.

@@ -22,10 +22,19 @@ func (e *RefusedError) Error() string { return "API error: " + e.Reason }
 
 // LibraryEntry is what Hardcover holds about one book for the signed-in user.
 type LibraryEntry struct {
+	// UserID is the account asked about, 0 when the answer left it out.
+	UserID int
 	// Book is nil when Hardcover has no book with the ID asked for.
 	Book *LibraryEntryBook
-	// StatusID is nil when the book is not in the user's library.
-	StatusID *int
+	// Shelved is nil when the book is not in the user's library.
+	Shelved *ShelvedBook
+}
+
+// ShelvedBook is the user's own entry for a book. BookID differs from the ID
+// asked for when the entry is under a duplicate that was merged into it.
+type ShelvedBook struct {
+	BookID   int `json:"book_id"`
+	StatusID int `json:"status_id"`
 }
 
 type LibraryEntryBook struct {
@@ -35,13 +44,22 @@ type LibraryEntryBook struct {
 	CanonicalID *int `json:"canonical_id"`
 }
 
-// LibraryEntry looks up one book in the user's library and in the catalogue,
-// in one request.
+// LibraryEntry looks up one book in the user's library, under its own ID or
+// that of a duplicate merged into it, and in the catalogue, in one request.
+//
+// Callers decide on it whether to add the book, so an answer that does not
+// say what is in the library is an error, never "not there".
 func (c *Client) LibraryEntry(ctx context.Context, bookID int) (LibraryEntry, error) {
 	req := graphql.NewRequest(`query($id: Int!) {
   ` + permissionCheck("user_books") + `
   me {
-    user_books(where: { book_id: { _eq: $id } }, order_by: { id: desc }, limit: 1) {
+    id
+    user_books(
+      where: { _or: [{ book_id: { _eq: $id } }, { book: { canonical_id: { _eq: $id } } }] }
+      order_by: { id: desc }
+      limit: 1
+    ) {
+      book_id
       status_id
     }
   }
@@ -55,9 +73,9 @@ func (c *Client) LibraryEntry(ctx context.Context, bookID int) (LibraryEntry, er
 
 	var resp struct {
 		Me []struct {
-			UserBooks []struct {
-				StatusID int `json:"status_id"`
-			} `json:"user_books"`
+			ID int `json:"id"`
+			// nil when the field is missing or null, unlike an empty list.
+			UserBooks []ShelvedBook `json:"user_books"`
 		} `json:"me"`
 		Book *LibraryEntryBook `json:"books_by_pk"`
 	}
@@ -67,9 +85,13 @@ func (c *Client) LibraryEntry(ctx context.Context, bookID int) (LibraryEntry, er
 	if len(resp.Me) == 0 {
 		return LibraryEntry{}, fmt.Errorf("LibraryEntry: %w", &AuthError{})
 	}
-	entry := LibraryEntry{Book: resp.Book}
-	if books := resp.Me[0].UserBooks; len(books) > 0 {
-		entry.StatusID = &books[0].StatusID
+	me := resp.Me[0]
+	if me.UserBooks == nil {
+		return LibraryEntry{}, errors.New("LibraryEntry: the answer does not include the library")
+	}
+	entry := LibraryEntry{UserID: me.ID, Book: resp.Book}
+	if len(me.UserBooks) > 0 {
+		entry.Shelved = &me.UserBooks[0]
 	}
 	return entry, nil
 }
