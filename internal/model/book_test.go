@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -258,5 +260,18 @@ func TestFraction(t *testing.T) {
 				t.Errorf("Fraction(%d, %d) = %v, want %v", tt.current, tt.total, got, tt.want)
 			}
 		})
+	}
+}
+
+// Lists that do not load the release year must not claim it is 0.
+func TestSearchResultJSONOmitsAnUnknownYear(t *testing.T) {
+	for year, want := range map[int]bool{0: false, 1965: true} {
+		raw, err := json.Marshal(SearchResult{ID: 1, Year: year})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), `"Year"`); got != want {
+			t.Errorf("year %d: %s", year, raw)
+		}
 	}
 }

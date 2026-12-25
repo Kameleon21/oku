@@ -303,5 +303,5 @@ type SearchResult struct {
 	ImageURL string
 	Rating   float64
 	Ratings  int
-	Year     int // year of release, 0 when unknown
+	Year     int `json:",omitempty"` // year of release, 0 when unknown or not loaded
 }
