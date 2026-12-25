@@ -33,7 +33,6 @@ type Backend interface {
 // used until a tool needs Hardcover. version is oku's own, reported to the
 // client.
 func NewServer(b Backend, login Login, version string) *sdk.Server {
-	h := &hardcover{login: login}
 	s := sdk.NewServer(&sdk.Implementation{Name: "oku", Title: "oku", Version: version}, nil)
 
 	sdk.AddTool(s, &sdk.Tool{
@@ -76,9 +75,9 @@ func NewServer(b Backend, login Login, version string) *sdk.Server {
 			"book's book_id, which is what other tools take, and to check whether the user already has " +
 			"the book: shelf is the user's own shelf it is on. shelf comes from oku's local copy of the " +
 			"library, which is only as new as the last sync, so a book without one may still have been " +
-			"added elsewhere since. Needs a network connection and the user to be logged in to oku.",
+			"added elsewhere since. note says what could not be filled in. Needs a network connection and the user to be logged in to oku.",
 		Annotations: readOnlyOnline("Search books"),
-	}, searchBooks(b, h))
+	}, searchBooks(b, login))
 
 	return s
 }

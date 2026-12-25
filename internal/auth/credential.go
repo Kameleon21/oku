@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -95,6 +96,21 @@ type Credential struct {
 	// TokenSource authorizes API requests. For a browser login it refreshes
 	// an expired token under the cross-process lock and persists the result.
 	TokenSource oauth2.TokenSource
+
+	// fingerprint tells stored tokens apart without keeping one in a struct
+	// that may get printed.
+	fingerprint [sha256.Size]byte
+}
+
+// Same reports whether other was made from the very same token. It is false
+// after a browser login was refreshed, which replaces the stored token: that
+// alone does not say whether the account is still the same.
+func (c Credential) Same(other Credential) bool {
+	return c.Kind == other.Kind && c.fingerprint == other.fingerprint
+}
+
+func fingerprint(token *oauth2.Token) [sha256.Size]byte {
+	return sha256.Sum256([]byte(token.AccessToken + "\x00" + token.RefreshToken))
 }
 
 // Current returns the credential to authenticate with: HARDCOVER_TOKEN when
@@ -107,7 +123,7 @@ func Current(ctx context.Context) (Credential, error) {
 		// working on machines without a usable keychain backend (it has no
 		// refresh token anyway, so there would be nothing to refresh).
 		token := &oauth2.Token{AccessToken: raw, TokenType: "Bearer"}
-		return Credential{Kind: KindEnv, TokenSource: oauth2.StaticTokenSource(token)}, nil
+		return Credential{Kind: KindEnv, TokenSource: oauth2.StaticTokenSource(token), fingerprint: fingerprint(token)}, nil
 	}
 
 	token, err := loadStoredToken()
@@ -117,7 +133,7 @@ func Current(ctx context.Context) (Credential, error) {
 	// Timeout so a stalled refresh request can't hang forever.
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: 10 * time.Second})
 	src := &persistingTokenSource{ctx: ctx, conf: GetConf(), token: token}
-	return Credential{Kind: storedKind(token), TokenSource: src}, nil
+	return Credential{Kind: storedKind(token), TokenSource: src, fingerprint: fingerprint(token)}, nil
 }
 
 // EnvTokenSet reports whether HARDCOVER_TOKEN overrides the stored login.

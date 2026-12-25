@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/Kameleon21/oku/internal/app"
 	"github.com/Kameleon21/oku/internal/model"
@@ -13,91 +12,68 @@ import (
 // Online is what the tools need from Hardcover, in the server's own terms.
 // An *app.App with a Hardcover client is the production one.
 type Online interface {
-	SearchBooks(ctx context.Context, query string, limit int, mode model.SearchMode) ([]model.SearchResult, error)
+	// FindBooks searches the catalogue. partial says why the results lack
+	// their release years, nil when they do not.
+	FindBooks(ctx context.Context, query string, limit int, mode model.SearchMode) (results []model.SearchResult, partial, err error)
 }
 
 // Login is how the server reaches Hardcover as the user. The command that
 // runs the server supplies it, so nothing here knows where a login is kept.
 type Login struct {
-	// Connect returns Hardcover signed in as the user, or an error saying how
-	// to log in. It takes no context on purpose: what it returns outlives the
-	// tool call that asked for it, and a token refresh tied to that call's
-	// context would fail in every later one.
+	// Connect returns Hardcover signed in as whoever is logged in to oku at
+	// this moment, or an error saying how to log in. It is called before
+	// every use, by calls running at once, and the result must not be kept:
+	// the user can log out or switch account while the server runs.
+	//
+	// It takes no context on purpose: what it returns may serve later tool
+	// calls, and a token refresh tied to this one's context would fail in
+	// them.
 	Connect func() (Online, error)
-	// RejectedHint says what to do about err, Hardcover's refusal of the
-	// login Connect used.
-	RejectedHint func(err error) string
+	// Hint says what to do about err, Hardcover rejecting the login or not
+	// allowing it to do something.
+	Hint func(err error) string
 }
 
-// hardcover is the one connection the network tools share. It is made on the
-// first call that needs it, so the server starts and the local tools work
-// with nobody logged in, and then kept, because the client behind it is what
-// spaces requests to stay under Hardcover's rate limit.
-type hardcover struct {
-	login Login
+// toolError is a failure already worded for the assistant.
+type toolError string
 
-	mu     sync.Mutex
-	online Online // nil until connected
-}
+func (e toolError) Error() string { return string(e) }
 
-// do runs fn against Hardcover, connecting first if needed. The error it
-// returns is written for the assistant.
+// do runs fn against Hardcover. The error it returns is written for the
+// assistant: raw ones are not passed on, since they can quote whatever the
+// server sent back.
 //
-// Failures are described here rather than passed on: a raw one can quote
-// whatever the server sent back. A tool with more to say about a failure
-// deals with it inside fn.
-func (h *hardcover) do(fn func(Online) error) error {
-	online, err := h.connect()
+// The shared wording says what happened, and never that the call may be
+// repeated after a lost connection: that is not safe for a tool that writes.
+// A tool with more to say returns a toolError from fn, which is kept as is.
+func (l Login) do(fn func(Online) error) error {
+	online, err := l.Connect()
 	if err != nil {
 		return fmt.Errorf("cannot connect to Hardcover: %w", err)
 	}
 
 	err = fn(online)
+	var worded toolError
 	switch {
-	case err == nil, errors.Is(err, context.Canceled):
-		return err
+	case err == nil:
+		return nil
+	case errors.As(err, &worded):
+		return worded
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
 	case app.LoginRejected(err):
-		h.forget(online)
-		msg := "Hardcover did not accept oku's login."
-		if h.login.RejectedHint != nil {
-			msg += " " + h.login.RejectedHint(err)
-		}
-		return errors.New(msg)
+		return toolError("Hardcover did not accept oku's login. " + l.Hint(err))
 	// Before Unreachable, which a rate limit also counts as.
 	case app.RateLimited(err):
-		return errors.New("Hardcover's rate limit was reached. Wait at least a minute before calling this again; do not retry immediately.")
+		return toolError("Hardcover's rate limit was reached. Wait at least a minute before calling this again; do not retry immediately.")
 	case app.Unreachable(err):
-		return errors.New("Hardcover could not be reached, or is not answering. Check the network connection, or try again later.")
+		return toolError("Hardcover could not be reached, or did not answer in time.")
 	}
 	if why, ok := app.MissingPermission(err); ok {
-		return errors.New(why)
+		return toolError(why)
 	}
-	return errors.New("Hardcover refused the request, or sent an answer oku could not read.")
-}
-
-// connect returns the shared connection. A failure is not remembered: the
-// user may log in while the server runs. The lock is held throughout, so
-// calls arriving together wait for one connection instead of making several.
-func (h *hardcover) connect() (Online, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.online == nil {
-		online, err := h.login.Connect()
-		if err != nil {
-			return nil, err
-		}
-		h.online = online
+	if app.Forbidden(err) {
+		return toolError("Hardcover did not allow this. The login may lack a permission oku needs. " + l.Hint(err))
 	}
-	return h.online, nil
-}
-
-// forget drops a connection whose login was rejected: it holds on to the old
-// token, so only a new one sees that the user has logged in again. A newer
-// connection made meanwhile by another call stays.
-func (h *hardcover) forget(rejected Online) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.online == rejected {
-		h.online = nil
-	}
+	return toolError("Hardcover refused the request, or sent an answer oku could not read.")
 }

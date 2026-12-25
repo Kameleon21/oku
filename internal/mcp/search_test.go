@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Kameleon21/oku/internal/api"
 	"github.com/Kameleon21/oku/internal/app"
@@ -27,22 +28,38 @@ type fakeHardcover struct {
 	books map[int]api.APIBook // what the follow-up lookup by id knows
 	err   error               // fails the search
 
-	mu      sync.Mutex
-	queries []string
+	booksErr error         // fails the lookup by id
+	hang     chan struct{} // when set, a search closes it and waits to be cancelled
+
+	mu        sync.Mutex
+	queries   []string
+	deadlines []time.Time // of each request, zero when it had none
 }
 
-func (f *fakeHardcover) SearchBooks(_ context.Context, query string, perPage int, _ model.SearchMode) ([]api.TypesenseBookDoc, error) {
+func (f *fakeHardcover) SearchBooks(ctx context.Context, query string, perPage int, _ model.SearchMode) ([]api.TypesenseBookDoc, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.queries = append(f.queries, query)
+	deadline, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, deadline)
+	if f.hang != nil {
+		close(f.hang)
+		<-ctx.Done()
+		f.hang = nil
+		return nil, ctx.Err()
+	}
 	if f.err != nil {
 		return nil, fmt.Errorf("SearchBooks: %w", f.err)
 	}
 	return f.hits[:min(perPage, len(f.hits))], nil
 }
 
-func (f *fakeHardcover) GetBookRatingsByIDs(context.Context, []int) (map[int]api.APIBook, error) {
-	return f.books, nil
+func (f *fakeHardcover) GetBookRatingsByIDs(ctx context.Context, _ []int) (map[int]api.APIBook, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	deadline, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, deadline)
+	return f.books, f.booksErr
 }
 
 // hardcoverLogin stands in for the login the oku command supplies: hc is the
@@ -78,11 +95,12 @@ func connectOnline(t *testing.T, login *hardcoverLogin, seeds ...seed) *sdk.Clie
 			}
 			return a.WithHardcover(login.hc), nil
 		},
-		RejectedHint: func(error) string { return "Hint: run the login remedy" },
+		Hint: func(error) string { return "Hint: run the login remedy" },
 	})
 }
 
 type searchResults struct {
+	Note    string           `json:"note"`
 	Results []map[string]any `json:"results"`
 }
 
@@ -221,29 +239,13 @@ func TestSearchBooksWorksOnceTheUserLogsIn(t *testing.T) {
 			t.Fatalf("search after logging in = %+v", res.Content)
 		}
 	}
-	// Two failures, then one connection that both later searches share.
-	if login.attempts != 3 {
-		t.Errorf("connected %d times, want 3", login.attempts)
-	}
-}
 
-func TestSearchBooksAtOnceShareOneConnection(t *testing.T) {
-	login := &hardcoverLogin{hc: &fakeHardcover{hits: []api.TypesenseBookDoc{hit(1, "Dune")}}}
-	cs := connectOnline(t, login)
-
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "search_books", Arguments: map[string]any{"query": "dune"}})
-			if err != nil || res.IsError {
-				t.Errorf("concurrent search failed: %v %+v", err, res)
-			}
-		})
-	}
-	wg.Wait()
-
-	if login.attempts != 1 {
-		t.Errorf("connected %d times, want 1", login.attempts)
+	// The login is asked for before every search, so logging out counts too.
+	login.mu.Lock()
+	login.err = errors.New("no token found; run: oku auth login")
+	login.mu.Unlock()
+	if msg := errorText(t, call(t, cs, "search_books", map[string]any{"query": "dune"}, nil)); !strings.Contains(msg, "oku auth login") {
+		t.Errorf("search after logging out: error %q does not name the login command", msg)
 	}
 }
 
@@ -268,6 +270,13 @@ func TestSearchBooksExplainsHardcoverFailures(t *testing.T) {
 		"no network":   {&api.NetworkError{Err: errors.New("dial tcp: " + secret)}, []string{"could not be reached"}},
 		"server down":  {&api.NetworkError{Err: status(http.StatusServiceUnavailable)}, []string{"could not be reached"}},
 		"rejected":     {status(http.StatusUnauthorized), []string{"login", "run the login remedy"}},
+		"no user":      {fmt.Errorf("GetMe: %w", &api.AuthError{}), []string{"login", "run the login remedy"}},
+		"timed out":    {context.DeadlineExceeded, []string{"could not be reached"}},
+		"forbidden":    {status(http.StatusForbidden), []string{"permission", "run the login remedy"}},
+		"unnamed permission": {&api.StatusError{Code: http.StatusForbidden, APIError: "insufficient_scope", Remedy: "Run the scope remedy"},
+			[]string{"permission", "Run the scope remedy"}},
+		"unknown permission": {&api.StatusError{Code: http.StatusForbidden, APIError: "insufficient_scope", Scope: secret + " read:journal:" + secret, Remedy: "Run the scope remedy"},
+			[]string{"read:journal", "Run the scope remedy"}},
 		"no permission": {&api.StatusError{Code: http.StatusForbidden, APIError: "insufficient_scope", Scope: "read:catalog", Remedy: "Run the scope remedy"},
 			[]string{"read:catalog", "Run the scope remedy"}},
 		"anything else": {errors.New("parse " + secret), []string{"Hardcover"}},
@@ -286,23 +295,6 @@ func TestSearchBooksExplainsHardcoverFailures(t *testing.T) {
 	}
 }
 
-// A rejected login is replaced by logging in again, which the server only
-// sees if it stops using the client that holds the old token.
-func TestSearchBooksReconnectsAfterARejectedLogin(t *testing.T) {
-	login := &hardcoverLogin{hc: &fakeHardcover{err: &api.StatusError{Code: http.StatusUnauthorized}}}
-	cs := connectOnline(t, login)
-	errorText(t, call(t, cs, "search_books", map[string]any{"query": "dune"}, nil))
-
-	login.mu.Lock()
-	login.hc = &fakeHardcover{hits: []api.TypesenseBookDoc{hit(1, "Dune")}}
-	login.mu.Unlock()
-
-	var got searchResults
-	if res := call(t, cs, "search_books", map[string]any{"query": "dune"}, &got); res.IsError || len(got.Results) != 1 {
-		t.Errorf("search after logging in again = %+v", res.Content)
-	}
-}
-
 func TestSearchBooksIsListedAsReadOnlyAndOpenWorld(t *testing.T) {
 	cs := connect(t)
 	assertReadOnly(t, cs, "search_books")
@@ -316,5 +308,112 @@ func TestSearchBooksIsListedAsReadOnlyAndOpenWorld(t *testing.T) {
 		if want := tool.Name == "search_books"; open == nil || *open != want {
 			t.Errorf("%s: openWorldHint = %v, want %v", tool.Name, open, want)
 		}
+	}
+}
+
+func TestSearchBooksSaysWhenYearsCouldNotBeLoaded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		wait bool
+	}{
+		"rate limited": {&api.NetworkError{Err: &api.StatusError{Code: http.StatusTooManyRequests}}, true},
+		"other":        {errors.New("hc_pat_secret"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hc := &fakeHardcover{hits: []api.TypesenseBookDoc{hit(1, "Dune")}, booksErr: tc.err}
+			cs := connectOnline(t, &hardcoverLogin{hc: hc}, everyShelfSynced()...)
+
+			var got searchResults
+			res := call(t, cs, "search_books", map[string]any{"query": "dune"}, &got)
+
+			if res.IsError || len(got.Results) != 1 {
+				t.Fatalf("the results were lost with the years: %+v", res.Content)
+			}
+			if !strings.Contains(got.Note, "years could not be loaded") || strings.Contains(got.Note, "secret") {
+				t.Errorf("note = %q", got.Note)
+			}
+			if waits := strings.Contains(got.Note, "Wait"); waits != tc.wait {
+				t.Errorf("note %q says to wait: %v, want %v", got.Note, waits, tc.wait)
+			}
+		})
+	}
+}
+
+func TestSearchBooksHasOneDeadlineForTheWholeCall(t *testing.T) {
+	hc := &fakeHardcover{hits: []api.TypesenseBookDoc{hit(1, "Dune")}}
+	cs := connectOnline(t, &hardcoverLogin{hc: hc})
+	before := time.Now()
+
+	call(t, cs, "search_books", map[string]any{"query": "dune"}, &searchResults{})
+
+	if len(hc.deadlines) != 2 || !hc.deadlines[0].Equal(hc.deadlines[1]) {
+		t.Fatalf("deadlines = %v, want the same one for both requests", hc.deadlines)
+	}
+	if left := hc.deadlines[0].Sub(before); left <= 0 || left > 25*time.Second {
+		t.Errorf("the call may take %v", left)
+	}
+}
+
+// everyShelfSynced stamps all six shelves.
+func everyShelfSynced() []seed {
+	var seeds []seed
+	for _, status := range model.AllStatuses {
+		seeds = append(seeds, synced{status, time.Date(2026, 9, 2, 8, 30, 0, 0, time.UTC)})
+	}
+	return seeds
+}
+
+func TestSearchBooksSaysWhenShelvesWereNeverSynced(t *testing.T) {
+	for name, tc := range map[string]struct {
+		seeds []seed
+		want  []string // all of these in the note; none means no note
+	}{
+		"never":      {nil, []string{"unavailable", "oku sync"}},
+		"one synced": {[]seed{synced{model.StatusRead, time.Now()}}, []string{"want_to_read, currently_reading, paused, did_not_finish, ignored", "oku sync"}},
+		"all synced": {everyShelfSynced(), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hc := &fakeHardcover{hits: []api.TypesenseBookDoc{hit(1, "Dune")}}
+			cs := connectOnline(t, &hardcoverLogin{hc: hc}, tc.seeds...)
+
+			var got searchResults
+			call(t, cs, "search_books", map[string]any{"query": "dune"}, &got)
+
+			if len(tc.want) == 0 && got.Note != "" {
+				t.Errorf("note = %q on a synced library", got.Note)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got.Note, want) {
+					t.Errorf("note %q does not say %q", got.Note, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSearchBooksStopsWhenTheAssistantCancels(t *testing.T) {
+	hang := make(chan struct{})
+	hc := &fakeHardcover{hits: []api.TypesenseBookDoc{hit(1, "Dune")}, hang: hang}
+	cs := connectOnline(t, &hardcoverLogin{hc: hc})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-hang
+		cancel()
+	}()
+	_, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "search_books", Arguments: map[string]any{"query": "dune"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled call: err = %v, want context.Canceled", err)
+	}
+
+	// The fake holds its lock until the cancellation reaches it, so this
+	// answers only if it did, and long before the deadline.
+	start := time.Now()
+	var got searchResults
+	if res := call(t, cs, "search_books", map[string]any{"query": "dune"}, &got); res.IsError || len(got.Results) != 1 {
+		t.Errorf("search after a cancelled one = %+v", res.Content)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the cancelled search ran on for %v", took)
 	}
 }

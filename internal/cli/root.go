@@ -127,7 +127,7 @@ func errorHint(err error) string {
 
 // initApp creates the App instance (API client + store + config).
 func initApp() (*app.App, error) {
-	client, err := hardcoverClient()
+	cred, err := auth.Current(ctx())
 	if err != nil {
 		return nil, err
 	}
@@ -135,19 +135,15 @@ func initApp() (*app.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.WithHardcover(client), nil
+	return a.WithHardcover(newHardcoverClient(cred)), nil
 }
 
-// hardcoverClient creates an API client signed in with the current login.
-// Nothing is sent until its first request.
-func hardcoverClient() (*api.Client, error) {
-	cred, err := auth.Current(ctx())
-	if err != nil {
-		return nil, err
-	}
+// newHardcoverClient creates an API client signed in with cred. Nothing is
+// sent until its first request.
+func newHardcoverClient(cred auth.Credential) *api.Client {
 	client := api.NewOAuthClient(ctx(), cred.TokenSource)
 	client.ScopeRemedy = auth.Remedy(cred.Kind)
-	return client, nil
+	return client
 }
 
 // initLocalApp creates an App with only the local store (no auth/API needed).

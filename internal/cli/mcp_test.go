@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,11 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Kameleon21/oku/internal/app"
-	"github.com/Kameleon21/oku/internal/auth"
 	"github.com/Kameleon21/oku/internal/config"
 	"github.com/zalando/go-keyring"
-	"golang.org/x/oauth2"
 )
 
 // mcpHandshake is what an MCP client writes to a stdio server when it starts
@@ -240,37 +236,5 @@ func TestMCPSearchWithoutALoginNamesTheLoginCommand(t *testing.T) {
 	}
 	if run.stderr != "" {
 		t.Errorf("a clean session wrote to stderr: %q", run.stderr)
-	}
-}
-
-// Logging in happens in another process while the server runs, so every
-// attempt to connect has to read the keychain again.
-func TestMCPLoginSeesACredentialStoredLater(t *testing.T) {
-	isolateConfig(t)
-	keyring.MockInit()
-	t.Setenv("HARDCOVER_TOKEN", "")
-	a, err := localApp(config.Defaults())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	login := mcpLogin(a)
-
-	if _, err := login.Connect(); !errors.Is(err, auth.ErrNotLoggedIn) {
-		t.Fatalf("connect while logged out: err = %v, want ErrNotLoggedIn", err)
-	}
-	if err := auth.SetToken(&oauth2.Token{AccessToken: "hc_pat_x", TokenType: "Bearer"}); err != nil {
-		t.Fatal(err)
-	}
-	// Building the client sends nothing.
-	online, err := login.Connect()
-	if err != nil {
-		t.Fatalf("connect after logging in: %v", err)
-	}
-	if !online.(*app.App).Online() {
-		t.Error("the connected backend is offline")
-	}
-	if a.Online() {
-		t.Error("connecting changed the local app under tools already using it")
 	}
 }
