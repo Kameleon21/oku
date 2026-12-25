@@ -177,6 +177,65 @@ style = "bold red"
 For tmux, add `set -g status-right '#(oku line) %H:%M'` to `~/.tmux.conf`.
 `oku line --json` gives the full title, page, page count, percent and other book count.
 
+### Use oku from an AI assistant (MCP)
+
+`oku mcp` lets an AI assistant such as Claude answer questions about your
+reading and add a book for you. It speaks the
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP), the standard
+way assistants call outside tools. You don't run it yourself: the assistant
+starts `oku mcp` on your machine when it needs it and stops it afterwards.
+Nothing is hosted and no port is opened.
+
+For Claude Code:
+
+```sh
+claude mcp add --scope user oku -- oku mcp
+```
+
+Any other client that can start a local MCP server takes the same command.
+Most use a JSON entry like this one:
+
+```json
+{
+  "mcpServers": {
+    "oku": { "command": "oku", "args": ["mcp"] }
+  }
+}
+```
+
+Then ask in plain words, for example "how long did I read this week?" or
+"add Piranesi to my want-to-read list".
+
+| Tool | What it does | Needs a Hardcover login |
+| --- | --- | --- |
+| `reading_time` | Totals your reading timer over the last N weeks: minutes, sessions, per weekday and per book. | No |
+| `list_sessions` | Lists your most recent reading timer sessions. | No |
+| `list_library` | Lists the books on one shelf, with page progress and your rating, from the local cache. | No, but run `oku sync` first |
+| `search_books` | Searches Hardcover's catalogue and says which results you already have. | Yes |
+| `add_book` | Adds one book to your Want to Read shelf on Hardcover. | Yes |
+
+Only `add_book` changes anything. It only ever adds to Want to Read: a book
+that is already in your library, on any shelf, is left alone. The login is the
+one from `oku auth login`; the tools that don't need it work without one.
+
+**What the assistant can and can't see.** Your private notes, journal entries
+and reviews are not offered by any tool, and your Hardcover token never appears
+in anything a tool returns. Book titles, shelves, progress, ratings and timer
+sessions are sent to the assistant you connected when it calls a tool.
+
+**Hardcover's rule on AI training.** Hardcover's
+[API terms](https://docs.hardcover.app/api/getting-started/) say: "By using the
+API, you agree not to use to train large language models that are made publicly
+available or used commercially." oku cannot enforce that for you, because it
+has no say over what an assistant does with what it reads. Before connecting
+one, turn off model training on your conversations in that assistant's
+settings, or use one that doesn't train on them.
+
+**Limits.** `oku mcp` runs on your own machine, so it works with desktop and
+terminal clients that can start a local program, not with web-only or phone
+apps. It cannot update reading progress, move a book between shelves, rate,
+or start and stop the timer; use `oku` itself for those.
+
 ## Configuration
 
 Run `oku config edit` to open your settings, or `oku config show` to see the
