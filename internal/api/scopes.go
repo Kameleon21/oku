@@ -100,6 +100,19 @@ func MissingScopes(err error) []string {
 	return missing
 }
 
+// KnownScopes keeps the permissions among names that oku asks for, giving a
+// sub-scope such as read:journal:private as its parent. A refusal's names are
+// the server's own text; this is what is safe to repeat elsewhere.
+func KnownScopes(names []string) []string {
+	var known []string
+	for _, s := range scopes {
+		if slices.ContainsFunc(names, func(n string) bool { return within(n, s.name) }) {
+			known = append(known, s.name)
+		}
+	}
+	return known
+}
+
 // ScopeRemedy returns how to get the permissions refused in err's tree, as
 // the Client that was refused set it, or "" when none says.
 func ScopeRemedy(err error) string {

@@ -42,3 +42,33 @@ func TestMissingPermissionSaysHowToGetIt(t *testing.T) {
 		t.Fatalf("MissingPermission = %q, want the remedy after the explanation", got)
 	}
 }
+
+// A refusal's scope names are Hardcover's own text, so only permissions oku
+// asks for are repeated, and the remedy is given even when none is left.
+func TestMissingPermissionNamesOnlyKnownPermissions(t *testing.T) {
+	const unnamed = "Hardcover hasn't granted oku a permission this needs. Run the fix"
+	for scope, want := range map[string]string{
+		"":                       unnamed,
+		"anything else":          unnamed,
+		"read:goals:x surprise ": "Hardcover hasn't granted oku the read:goals permission, needed for reading goals. Run the fix",
+	} {
+		err := &api.StatusError{Code: 403, APIError: "insufficient_scope", Scope: scope, Remedy: "Run the fix"}
+		if got, ok := MissingPermission(err); !ok || got != want {
+			t.Errorf("scope %q: MissingPermission = %q, %v; want %q", scope, got, ok, want)
+		}
+	}
+}
+
+func TestForbiddenIsAboutTheLoginOnly(t *testing.T) {
+	for apiError, want := range map[string]bool{
+		"": true, "insufficient_scope": true,
+		"unsupported_operation": false, "top_level_limit_exceeded": false, "request_exceeds_capacity": false,
+	} {
+		if got := Forbidden(&api.StatusError{Code: 403, APIError: apiError}); got != want {
+			t.Errorf("Forbidden(403 %q) = %v, want %v", apiError, got, want)
+		}
+	}
+	if !LoginRejected(fmt.Errorf("GetMe: %w", &api.AuthError{})) {
+		t.Error("an answer with no user is not a rejected login")
+	}
+}
