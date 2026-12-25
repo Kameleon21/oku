@@ -1,18 +1,25 @@
 package mcp_test
 
 import (
+	"context"
+	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Kameleon21/oku/internal/app"
+	"github.com/Kameleon21/oku/internal/config"
 	"github.com/Kameleon21/oku/internal/model"
+	"github.com/Kameleon21/oku/internal/store"
 )
 
 type library struct {
 	Status       string  `json:"status"`
 	LastSyncedAt *string `json:"last_synced_at"`
 	Note         string  `json:"note"`
+	TotalBooks   *int    `json:"total_books"`
 	Books        []struct {
 		BookID      int      `json:"book_id"`
 		Title       string   `json:"title"`
@@ -44,7 +51,7 @@ func TestListLibraryDescribesEachBook(t *testing.T) {
 		synced{model.StatusCurrentlyReading, time.Date(2026, 9, 2, 8, 30, 0, 0, time.UTC)})
 
 	var got library
-	call(t, cs, "list_library", map[string]any{"status": "reading"}, &got)
+	call(t, cs, "list_library", map[string]any{"status": "currently_reading"}, &got)
 
 	if len(got.Books) != 2 {
 		t.Fatalf("got %d books, want 2: %+v", len(got.Books), got.Books)
@@ -54,7 +61,7 @@ func TestListLibraryDescribesEachBook(t *testing.T) {
 	}
 	b := got.Books[1]
 	if b.BookID != 1 || b.Title != "Dune" || b.Author != "Frank Herbert, Brian Herbert" ||
-		b.Pages != 600 || b.CurrentPage != 250 || b.Status != "reading" {
+		b.Pages != 600 || b.CurrentPage != 250 || b.Status != "currently_reading" {
 		t.Errorf("book = %+v", b)
 	}
 	if b.Rating == nil || *b.Rating != 4.5 {
@@ -78,38 +85,110 @@ func TestListLibraryReadsEachShelf(t *testing.T) {
 		onShelf(6, model.StatusIgnored, "Hidden"),
 	)
 
-	for _, tc := range []struct{ input, status, title string }{
-		{"oku", "oku", "Wanted"},
-		{"want-to-read", "oku", "Wanted"},
-		{"reading", "reading", "Open"},
-		{"read", "finished", "Done"},
-		{"finished", "finished", "Done"},
-		{"Paused", "paused", "Shelved"},
-		{"dnf", "dnf", "Dropped"},
-		{"ignored", "ignored", "Hidden"},
+	for _, tc := range []struct{ shelf, title string }{
+		{"want_to_read", "Wanted"},
+		{"currently_reading", "Open"},
+		{"read", "Done"},
+		{"paused", "Shelved"},
+		{"did_not_finish", "Dropped"},
+		{"ignored", "Hidden"},
 	} {
 		var got library
-		call(t, cs, "list_library", map[string]any{"status": tc.input}, &got)
+		call(t, cs, "list_library", map[string]any{"status": tc.shelf}, &got)
 		var titles []string
 		for _, b := range got.Books {
 			titles = append(titles, b.Title)
+			if b.Status != tc.shelf {
+				t.Errorf("%s: book status %q", tc.shelf, b.Status)
+			}
 		}
-		if got.Status != tc.status || !reflect.DeepEqual(titles, []string{tc.title}) {
-			t.Errorf("%q: status %q, books %v; want %q, [%s]", tc.input, got.Status, titles, tc.status, tc.title)
+		if got.Status != tc.shelf || !reflect.DeepEqual(titles, []string{tc.title}) {
+			t.Errorf("%s: status %q, books %v; want [%s]", tc.shelf, got.Status, titles, tc.title)
 		}
 	}
 }
 
+var shelfNames = []string{"want_to_read", "currently_reading", "read", "paused", "did_not_finish", "ignored"}
+
 func TestListLibraryRejectsAnUnknownStatus(t *testing.T) {
 	cs := connect(t)
 
-	var got library
-	msg := errorText(t, call(t, cs, "list_library", map[string]any{"status": "abandoned"}, &got))
-
-	for _, name := range []string{"abandoned", "reading", "oku", "finished", "paused", "dnf", "ignored"} {
-		if !strings.Contains(msg, name) {
-			t.Errorf("error %q does not mention %q", msg, name)
+	// oku's own command-line names are not the tool's.
+	for _, input := range []string{"abandoned", "oku", "dnf"} {
+		var got library
+		msg := errorText(t, call(t, cs, "list_library", map[string]any{"status": input}, &got))
+		for _, name := range append([]string{input}, shelfNames...) {
+			if !strings.Contains(msg, name) {
+				t.Errorf("error %q does not mention %q", msg, name)
+			}
 		}
+	}
+}
+
+func TestListLibraryInputSchemaListsTheShelves(t *testing.T) {
+	cs := connect(t)
+
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		if tool.Name != "list_library" {
+			continue
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if got := schema.Properties["status"].Enum; !reflect.DeepEqual(got, shelfNames) {
+			t.Errorf("status enum = %v, want %v", got, shelfNames)
+		}
+		if !reflect.DeepEqual(schema.Required, []string{"status"}) {
+			t.Errorf("required = %v, want status only", schema.Required)
+		}
+		return
+	}
+	t.Fatal("list_library is not listed")
+}
+
+// syncsMidCall is the real app with a sync of the shelf finishing just after
+// its books were read.
+type syncsMidCall struct {
+	*app.App
+	db *store.Store
+}
+
+func (s syncsMidCall) CachedBooks(status model.Status) ([]model.UserBook, error) {
+	books, err := s.App.CachedBooks(status)
+	if err != nil {
+		return nil, err
+	}
+	return books, synced{status, time.Now()}.add(s.db)
+}
+
+func TestListLibrarySyncFinishingMidCallStillSaysNeverSynced(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "oku.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := app.New(nil, db, config.Defaults())
+	t.Cleanup(func() { a.Close() })
+	cs := serve(t, syncsMidCall{a, db})
+
+	var got library
+	call(t, cs, "list_library", map[string]any{"status": "read"}, &got)
+
+	if !strings.Contains(got.Note, "oku sync") {
+		t.Errorf("an empty list read before the sync is reported as synced: %+v", got)
 	}
 }
 
@@ -137,6 +216,9 @@ func TestListLibraryLimit(t *testing.T) {
 		}
 		var got library
 		call(t, cs, "list_library", args, &got)
+		if n := deref(t, "total_books", got.TotalBooks); n != 60 {
+			t.Errorf("limit %v: total_books = %d, want 60", tc.limit, n)
+		}
 		if len(got.Books) != tc.want {
 			t.Errorf("limit %v: got %d books, want %d", tc.limit, len(got.Books), tc.want)
 		} else if got.Books[0].BookID != 60 {
@@ -161,7 +243,7 @@ func TestListLibraryNeverSyncedSaysHowToSync(t *testing.T) {
 		cs := connect(t, seeds...)
 
 		var got library
-		res := call(t, cs, "list_library", map[string]any{"status": "reading"}, &got)
+		res := call(t, cs, "list_library", map[string]any{"status": "currently_reading"}, &got)
 
 		if res.IsError {
 			t.Fatalf("%s: an unsynced cache is an error: %+v", name, res.Content)

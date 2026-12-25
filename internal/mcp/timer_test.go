@@ -137,6 +137,43 @@ func TestReadingTimeBreaksMinutesDownByDate(t *testing.T) {
 	}
 }
 
+func TestReadingTimeGivesDatesForUpToThirteenWeeksOnly(t *testing.T) {
+	cs := connect(t, session{daysAgo: 0, minutes: 30})
+
+	var short breakdown
+	call(t, cs, "reading_time", map[string]any{"weeks": 13}, &short)
+	if len(short.ByDate) != 1 {
+		t.Errorf("13 weeks: minutes_by_date = %+v, want today's entry", short.ByDate)
+	}
+
+	var long breakdown
+	call(t, cs, "reading_time", map[string]any{"weeks": 14}, &long)
+	if long.ByDate != nil {
+		t.Errorf("14 weeks: minutes_by_date = %+v, want it left out", long.ByDate)
+	}
+	if long.TotalMinutes != 30 {
+		t.Errorf("14 weeks: total_minutes = %d, want 30", long.TotalMinutes)
+	}
+}
+
+func TestSessionToolsAgreeOnAClockSetBack(t *testing.T) {
+	cs := connect(t,
+		session{daysAgo: 0, minutes: 30},
+		session{daysAgo: 0, minutes: -5},
+	)
+
+	var list sessionList
+	call(t, cs, "list_sessions", nil, &list)
+	if len(list.Sessions) != 1 || list.Sessions[0].Minutes != 30 {
+		t.Errorf("list_sessions = %+v, want the 30 minute session only", list.Sessions)
+	}
+	var totals breakdown
+	call(t, cs, "reading_time", nil, &totals)
+	if totals.Sessions != 1 {
+		t.Errorf("reading_time sessions = %d, want 1", totals.Sessions)
+	}
+}
+
 func TestReadingTimeWithNoSessionsHasEmptyBreakdowns(t *testing.T) {
 	cs := connect(t)
 

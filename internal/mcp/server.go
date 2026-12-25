@@ -23,7 +23,7 @@ type Backend interface {
 	// CachedBooks returns a shelf from the local cache, without the network.
 	CachedBooks(status model.Status) ([]model.UserBook, error)
 	// ShelfSyncedAt is when that shelf was last synced, zero when never.
-	ShelfSyncedAt(status model.Status) time.Time
+	ShelfSyncedAt(status model.Status) (time.Time, error)
 }
 
 // NewServer builds the MCP server with every tool registered. version is
@@ -40,7 +40,8 @@ func NewServer(b Backend, version string) *sdk.Server {
 			"Only finished timer sessions count: a timer still running is not included, " +
 			"and neither is reading done without the timer. " +
 			"Also splits the minutes by book (timer sessions started without a book are only in " +
-			"total_minutes, sessions and minutes_without_book) and by calendar date.",
+			"total_minutes, sessions and minutes_without_book) and, when weeks is 13 or fewer, " +
+			"by calendar date; longer periods have no minutes_by_date.",
 		Annotations: readOnly("Reading time"),
 	}, readingTime(b))
 
@@ -55,11 +56,12 @@ func NewServer(b Backend, version string) *sdk.Server {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "list_library",
-		Description: "The books on one of the user's shelves, most recently updated first, with page " +
-			"progress and the user's own rating. status is one of: oku (want to read; also want, " +
-			"wtr, want-to-read), reading (currently reading), finished (also read, done), paused, " +
-			"dnf (did not finish), ignored. Reads oku's local copy of the Hardcover library, which " +
-			"is only as new as last_synced_at; it never contacts Hardcover.",
+		Description: "The books on one of the user's shelves, with page progress and the user's own " +
+			"rating. total_books is how many are on the shelf; books holds at most limit of them. " +
+			"Ordered by when the library entry last changed (such as being added, moved or rated), " +
+			"newest first, which is not the order of last reading. Reads oku's local copy of the " +
+			"Hardcover library, which is only as new as last_synced_at; it never contacts Hardcover.",
+		InputSchema: listLibrarySchema(),
 		Annotations: readOnly("Library shelf"),
 	}, listLibrary(b))
 

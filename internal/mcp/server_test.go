@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,10 +33,13 @@ func (s session) add(db *store.Store) error {
 	return err
 }
 
-// noon is noon UTC daysAgo days ago.
-func noon(daysAgo int) time.Time {
-	return time.Now().UTC().AddDate(0, 0, -daysAgo).Truncate(24 * time.Hour).Add(12 * time.Hour)
-}
+// today is noon UTC of the day the running test started on. connect reads the
+// clock once per test, so a run across midnight cannot seed one day and expect
+// another. Tests here do not run in parallel.
+var today time.Time
+
+// noon is noon UTC daysAgo days before today.
+func noon(daysAgo int) time.Time { return today.AddDate(0, 0, -daysAgo) }
 
 // book is a cached book that is on no shelf.
 type book model.Book
@@ -73,12 +77,7 @@ func (s synced) add(db *store.Store) error {
 // returns an MCP client session connected to it in memory.
 func connect(t *testing.T, seeds ...seed) *sdk.ClientSession {
 	t.Helper()
-	// Go buckets sessions by time.Local and SQLite filters them by the TZ
-	// variable, so both are pinned: noon UTC is tomorrow in UTC+12 and later.
-	orig := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = orig })
-	t.Setenv("TZ", "UTC")
+	today = time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
 
 	db, err := store.New(filepath.Join(t.TempDir(), "oku.db"))
 	if err != nil {
@@ -91,10 +90,15 @@ func connect(t *testing.T, seeds ...seed) *sdk.ClientSession {
 	}
 	a := app.New(nil, db, config.Defaults())
 	t.Cleanup(func() { a.Close() })
+	return serve(t, a)
+}
 
+// serve connects an MCP client in memory to the real server over the backend.
+func serve(t *testing.T, b okumcp.Backend) *sdk.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	serverSide, clientSide := sdk.NewInMemoryTransports()
-	serverSession, err := okumcp.NewServer(a, "test").Connect(ctx, serverSide, nil)
+	serverSession, err := okumcp.NewServer(b, "test").Connect(ctx, serverSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,16 +203,13 @@ func TestReadingTimeBreaksMinutesDownByWeekday(t *testing.T) {
 	if len(got.Weekdays) != len(names) {
 		t.Fatalf("minutes_by_weekday has %d entries, want 7: %+v", len(got.Weekdays), got.Weekdays)
 	}
-	today := map[time.Weekday]string{
-		time.Monday: "monday", time.Tuesday: "tuesday", time.Wednesday: "wednesday", time.Thursday: "thursday",
-		time.Friday: "friday", time.Saturday: "saturday", time.Sunday: "sunday",
-	}[time.Now().UTC().Weekday()]
+	seeded := strings.ToLower(today.Weekday().String())
 	for i, d := range got.Weekdays {
 		if d.Weekday != names[i] {
 			t.Errorf("entry %d is %q, want %q", i, d.Weekday, names[i])
 		}
 		want := 0
-		if d.Weekday == today {
+		if d.Weekday == seeded {
 			want = 30
 		}
 		if d.Minutes != want {

@@ -13,6 +13,10 @@ import (
 // date arithmetic.
 const maxWeeks = 520
 
+// maxWeeksByDate is the longest period reading_time lists date by date: a
+// quarter. Years of daily entries would swamp the conversation.
+const maxWeeksByDate = 13
+
 const (
 	defaultSessions = 10
 	maxSessions     = 100
@@ -24,7 +28,7 @@ type readingTimeInput struct {
 
 type weekdayMinutes struct {
 	Weekday string `json:"weekday" jsonschema:"Day of the week, lowercase English"`
-	Minutes int    `json:"minutes" jsonschema:"Minutes read on that weekday, summed over the whole period"`
+	Minutes int    `json:"minutes" jsonschema:"Minutes read on that weekday, summed over the whole period. A session running past midnight counts on the day it started"`
 }
 
 type readingTimeOutput struct {
@@ -34,7 +38,7 @@ type readingTimeOutput struct {
 	MinutesByWeekday []weekdayMinutes `json:"minutes_by_weekday" jsonschema:"Monday to Sunday, always seven entries"`
 	MinutesByBook    []bookMinutes    `json:"minutes_by_book" jsonschema:"One entry per book, most minutes first. Sessions without a book are not listed here"`
 	WithoutBook      int              `json:"minutes_without_book" jsonschema:"Minutes from timer sessions with no book, included in total_minutes"`
-	MinutesByDate    []dateMinutes    `json:"minutes_by_date" jsonschema:"One entry per calendar date with reading, oldest first. Dates without reading are left out"`
+	MinutesByDate    []dateMinutes    `json:"minutes_by_date,omitzero" jsonschema:"One entry per calendar date with reading, oldest first. Dates without reading are left out. Absent when weeks is more than 13"`
 }
 
 type bookMinutes struct {
@@ -70,13 +74,15 @@ func readingTime(b Backend) sdk.ToolHandlerFor[readingTimeInput, readingTimeOutp
 			MinutesByWeekday: make([]weekdayMinutes, len(weekdays)),
 			MinutesByBook:    make([]bookMinutes, len(stats.Books)),
 			WithoutBook:      stats.WithoutBook,
-			MinutesByDate:    make([]dateMinutes, len(stats.Dates)),
 		}
 		for i, book := range stats.Books {
 			out.MinutesByBook[i] = bookMinutes{BookID: book.BookID, Title: book.Title, Minutes: book.Minutes, Sessions: book.Sessions}
 		}
-		for i, d := range stats.Dates {
-			out.MinutesByDate[i] = dateMinutes{Date: d.Date, Minutes: d.Minutes}
+		if weeks <= maxWeeksByDate {
+			out.MinutesByDate = make([]dateMinutes, len(stats.Dates))
+			for i, d := range stats.Dates {
+				out.MinutesByDate[i] = dateMinutes{Date: d.Date, Minutes: d.Minutes}
+			}
 		}
 		for i, name := range weekdays {
 			out.MinutesByWeekday[i] = weekdayMinutes{Weekday: name, Minutes: stats.Days[i]}
@@ -118,9 +124,7 @@ func listSessions(b Backend) sdk.ToolHandlerFor[listSessionsInput, listSessionsO
 				BookID:    s.BookID,
 				BookTitle: s.BookTitle,
 				StartedAt: s.StartedAt.Local().Format(time.RFC3339),
-				// A clock set back mid-session would otherwise report
-				// negative reading.
-				Minutes: max(0, int(s.Duration().Minutes())),
+				Minutes:   int(s.Duration().Minutes()),
 			}
 		}
 		return nil, out, nil

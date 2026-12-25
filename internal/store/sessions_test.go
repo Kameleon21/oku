@@ -8,16 +8,6 @@ import (
 	"github.com/Kameleon21/oku/internal/model"
 )
 
-// pinUTC makes Go's and SQLite's idea of the local date agree with the UTC
-// timestamps the tests seed.
-func pinUTC(t *testing.T) {
-	t.Helper()
-	orig := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = orig })
-	t.Setenv("TZ", "UTC")
-}
-
 // seedSession records a session starting at noon UTC on a day of September 2026.
 func seedSession(t *testing.T, s *Store, bookID, day int, length time.Duration) {
 	t.Helper()
@@ -29,7 +19,6 @@ func seedSession(t *testing.T, s *Store, bookID, day int, length time.Duration) 
 }
 
 func TestGetTimerBreakdownGroupsByBookAndDate(t *testing.T) {
-	pinUTC(t)
 	s := testStore(t)
 	for _, b := range []model.Book{{ID: 1, Title: "Dune"}, {ID: 2, Title: "Emma"}} {
 		if err := s.UpsertBook(b); err != nil {
@@ -89,5 +78,35 @@ func TestGetTimerBreakdownWithNoSessions(t *testing.T) {
 	}
 	if len(got.Books) != 0 || len(got.Dates) != 0 || got.Total != 0 || got.Sessions != 0 || got.WithoutBook != 0 {
 		t.Errorf("breakdown of an empty history = %+v", got)
+	}
+}
+
+func TestListSessionsCountsTheSameRowsAsTheBreakdown(t *testing.T) {
+	s := testStore(t)
+	seedSession(t, s, 0, 7, -5*time.Minute)  // clock went backwards: skipped
+	seedSession(t, s, 0, 8, -30*time.Second) // under a minute: counted as 0
+	if _, err := s.db.Exec(
+		`INSERT INTO reading_sessions (book_id, started_at, ended_at, notes) VALUES (NULL, ?, ?, NULL)`,
+		"2026-09-09T12:00:00Z", "2026-09-09T12:10:00Z",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions, err := s.ListSessions(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 2 || sessions[0].BookID != 0 || sessions[0].StartedAt.Day() != 9 || sessions[1].StartedAt.Day() != 8 {
+		t.Errorf("sessions = %+v, want the ones of the 9th (no book) and the 8th", sessions)
+	}
+	got, err := s.GetTimerBreakdown(
+		time.Date(2026, 9, 7, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 9, 0, 0, 0, 0, time.UTC),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sessions != 2 || got.Total != 10 || got.WithoutBook != 10 {
+		t.Errorf("Sessions, Total, WithoutBook = %d, %d, %d, want 2, 10, 10", got.Sessions, got.Total, got.WithoutBook)
 	}
 }

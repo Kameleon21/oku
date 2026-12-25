@@ -121,7 +121,7 @@ func syncStateKey(status model.Status) string {
 func (a *App) LastSyncAt() time.Time {
 	var latest time.Time
 	for _, status := range model.AllStatuses {
-		if t := a.ShelfSyncedAt(status); t.After(latest) {
+		if t, err := a.ShelfSyncedAt(status); err == nil && t.After(latest) {
 			latest = t
 		}
 	}
@@ -131,16 +131,17 @@ func (a *App) LastSyncAt() time.Time {
 // ShelfSyncedAt is when one status list was last synced with Hardcover, or the
 // zero time when it never was. A single list can be synced on its own, so a
 // recent LastSyncAt says nothing about a particular shelf.
-func (a *App) ShelfSyncedAt(status model.Status) time.Time {
+func (a *App) ShelfSyncedAt(status model.Status) (time.Time, error) {
 	raw, err := a.store.GetState(syncStateKey(status))
 	if err != nil {
-		return time.Time{}
+		return time.Time{}, err
 	}
+	// A stamp that does not parse vouches for nothing.
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return time.Time{}
+		return time.Time{}, nil
 	}
-	return t
+	return t, nil
 }
 
 // syncStatus refreshes a single status and prunes books no status references
