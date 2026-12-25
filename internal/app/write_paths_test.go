@@ -609,6 +609,7 @@ func TestOfflineAppReturnsErrOffline(t *testing.T) {
 			newRows := []TransferBook{{BookID: 3, Status: "oku"}}
 			ops := map[string]func() error{
 				"ChangeStatus":   func() error { return a.ChangeStatus(ctx, 1, model.StatusRead) },
+				"AddWantToRead":  func() error { _, err := a.AddWantToRead(ctx, 3); return err },
 				"UpdateProgress": func() error { _, err := a.UpdateProgress(ctx, 1, model.PageUpdate{Absolute: 5}); return err },
 				"RateBook":       func() error { return a.RateBook(ctx, 1, 3) },
 				"ReviewBook":     func() error { return a.ReviewBook(ctx, 1, 3, "ok") },

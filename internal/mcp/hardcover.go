@@ -18,6 +18,10 @@ type Online interface {
 	// OwnsCache reports whether oku's cached library is that of the account
 	// signed in here, and not of another one that synced it.
 	OwnsCache(ctx context.Context) (bool, error)
+	// AddWantToRead puts a book on the want-to-read shelf, or reports the
+	// shelf it is already on and changes nothing. An error wrapping
+	// app.ErrCacheRefresh comes with a valid result.
+	AddWantToRead(ctx context.Context, bookID int) (model.AddResult, error)
 }
 
 // Login is how the server reaches Hardcover as the user. The command that

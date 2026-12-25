@@ -18,6 +18,7 @@ type Hardcover interface {
 	GetAccountPrivacySetting(ctx context.Context) (int, error)
 
 	ListUserBooks(ctx context.Context, statusID int) ([]api.APIUserBook, error)
+	LibraryEntry(ctx context.Context, bookID int) (api.LibraryEntry, error)
 	InsertUserBook(ctx context.Context, bookID int, statusID int) (int, error)
 	UpdateUserBookStatus(ctx context.Context, userBookID int, statusID int) error
 	UpdateUserBookRating(ctx context.Context, userBookID int, rating float64) error
