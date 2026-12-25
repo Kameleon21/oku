@@ -79,6 +79,7 @@ func newRootCmd(version string) *cobra.Command {
 	cmd.AddCommand(newTimerCmd())
 	cmd.AddCommand(newStatsCmd())
 	cmd.AddCommand(newLineCmd())
+	cmd.AddCommand(newMCPCmd(version))
 
 	// Convenience shortcuts.
 	cmd.AddCommand(newShortcutCmd("reading", "List currently reading books", 2))
@@ -161,7 +162,12 @@ func initLocalApp() (*app.App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
+	return localApp(cfg)
+}
 
+// localApp opens the local store, creating it on a first run, and wraps it in
+// an App with no Hardcover client.
+func localApp(cfg config.Config) (*app.App, error) {
 	if err := config.EnsureDataDir(); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
