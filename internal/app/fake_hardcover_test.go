@@ -129,6 +129,22 @@ func (f *fakeHardcover) ListUserBooks(ctx context.Context, statusID int) ([]api.
 	return append([]api.APIUserBook(nil), f.userBooks[model.Status(statusID)]...), nil
 }
 
+func (f *fakeHardcover) LibraryEntry(ctx context.Context, bookID int) (api.LibraryEntry, error) {
+	if err := f.record("LibraryEntry", bookID); err != nil {
+		return api.LibraryEntry{}, err
+	}
+	entry := api.LibraryEntry{Book: &api.LibraryEntryBook{ID: bookID, Title: fmt.Sprintf("Book %d", bookID)}}
+	for status, books := range f.userBooks {
+		for _, b := range books {
+			if b.Book.ID == bookID {
+				id := int(status)
+				entry.StatusID = &id
+			}
+		}
+	}
+	return entry, nil
+}
+
 func (f *fakeHardcover) InsertUserBook(ctx context.Context, bookID int, statusID int) (int, error) {
 	if err := f.write("InsertUserBook", bookID, statusID); err != nil {
 		return 0, err

@@ -33,8 +33,9 @@ Register it once, for example in Claude Code:
   claude mcp add --scope user oku -- oku mcp
 
 Most of its tools read oku's local data and need no Hardcover login. Searching
-Hardcover uses the login from "oku auth login"; logging in, logging out or
-switching account takes effect on the next search, without a restart. A token
+Hardcover and adding a book to the want-to-read shelf use the login from "oku
+auth login"; logging in, logging out or switching account takes effect on the
+next such call, without a restart. A token
 in HARDCOVER_TOKEN is read only when the server starts, so changing it needs a
 restart.`,
 		Args: cobra.NoArgs,

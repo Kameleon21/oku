@@ -305,3 +305,10 @@ type SearchResult struct {
 	Ratings  int
 	Year     int `json:",omitempty"` // year of release, 0 when unknown or not loaded
 }
+
+// AddResult is the outcome of adding a book to the library.
+type AddResult struct {
+	Added  bool   // false when the book was already in the library
+	Title  string // "" when unknown
+	Status Status // the shelf the book is on now
+}

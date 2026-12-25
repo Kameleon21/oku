@@ -177,8 +177,10 @@ func TestMCPServesReadingTimeOverStdioWithoutALogin(t *testing.T) {
 	if len(run.lines) != mcpAnswers {
 		t.Fatalf("got %d messages, want %d (initialize, tools/list, two tools/call): %q", len(run.lines), mcpAnswers, run.lines)
 	}
-	if !strings.Contains(run.lines[1], `"name":"reading_time"`) {
-		t.Errorf("tools/list does not offer reading_time: %s", run.lines[1])
+	for _, tool := range []string{"reading_time", "list_sessions", "list_library", "search_books", "add_book"} {
+		if !strings.Contains(run.lines[1], `"name":"`+tool+`"`) {
+			t.Errorf("tools/list does not offer %s: %s", tool, run.lines[1])
+		}
 	}
 	if call := run.lines[2]; !strings.Contains(call, `"total_minutes":0`) || strings.Contains(call, `"isError":true`) {
 		t.Errorf("reading_time on a first run is not an empty result: %s", call)

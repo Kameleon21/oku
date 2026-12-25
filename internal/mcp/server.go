@@ -80,6 +80,16 @@ func NewServer(b Backend, login Login, version string) *sdk.Server {
 		Annotations: readOnlyOnline("Search books"),
 	}, searchBooks(b, login))
 
+	sdk.AddTool(s, &sdk.Tool{
+		Name: "add_book",
+		Description: "Add a book to the user's want-to-read shelf on Hardcover. Take the book_id from a " +
+			"search_books result, and make sure it is the book the user meant. It only ever adds to " +
+			"want-to-read: it never moves or changes a book that is already in the library, on any shelf, " +
+			"but returns added=false and the shelf the book is on. That also makes it safe to call again " +
+			"with the same book_id. Needs a network connection and the user to be logged in to oku.",
+		Annotations: addsOnline("Add to want-to-read"),
+	}, addBook(login))
+
 	return s
 }
 
@@ -93,6 +103,13 @@ func Run(ctx context.Context, b Backend, login Login, version string, t sdk.Tran
 func readOnly(title string) *sdk.ToolAnnotations {
 	closed := false
 	return &sdk.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &closed}
+}
+
+// addsOnline marks a tool that adds to the user's Hardcover library, and
+// nothing more when called again with the same arguments.
+func addsOnline(title string) *sdk.ToolAnnotations {
+	destructive, open := false, true
+	return &sdk.ToolAnnotations{Title: title, DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: &open}
 }
 
 // readOnlyOnline marks a tool that only reads, but from Hardcover.

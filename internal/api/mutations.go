@@ -10,6 +10,8 @@ import (
 )
 
 // InsertUserBook adds a book to the user's library with the given status and returns the user_book ID.
+// It is sent once, never retried; see RefusedError and ErrNotSent for the
+// failures that certainly added nothing.
 func (c *Client) InsertUserBook(ctx context.Context, bookID int, statusID int) (int, error) {
 	q := fmt.Sprintf(`mutation {
   insert_user_book(object: { book_id: %d, status_id: %d }) {
@@ -29,8 +31,8 @@ func (c *Client) InsertUserBook(ctx context.Context, bookID int, statusID int) (
 	}
 
 	r := resp.InsertUserBook
-	if r.Error != nil {
-		return 0, fmt.Errorf("InsertUserBook: API error: %s", *r.Error)
+	if r.Error != nil && *r.Error != "" {
+		return 0, fmt.Errorf("InsertUserBook: %w", &RefusedError{Reason: *r.Error})
 	}
 	if r.UserBook == nil {
 		return 0, fmt.Errorf("InsertUserBook: no user_book returned")

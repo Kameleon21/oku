@@ -391,7 +391,7 @@ func (c *Client) doMutation(ctx context.Context, req *graphql.Request, resp any)
 	defer cancel()
 	req.Header.Set("User-Agent", userAgent())
 	if err := c.throttle(ctx); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	if err := c.run(ctx, req, resp); err != nil {
 		if isNetworkish(err) {

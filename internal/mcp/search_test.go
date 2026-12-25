@@ -331,7 +331,7 @@ func TestSearchBooksIsListedAsReadOnlyAndOpenWorld(t *testing.T) {
 	}
 	for _, tool := range res.Tools {
 		open := tool.Annotations.OpenWorldHint
-		if want := tool.Name == "search_books"; open == nil || *open != want {
+		if want := tool.Name == "search_books" || tool.Name == "add_book"; open == nil || *open != want {
 			t.Errorf("%s: openWorldHint = %v, want %v", tool.Name, open, want)
 		}
 	}
