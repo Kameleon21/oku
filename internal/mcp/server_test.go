@@ -194,7 +194,7 @@ func TestReadingTimeWithNoSessionsIsAnEmptyResultNotAnError(t *testing.T) {
 func TestReadingTimeRejectsAWeeksValueOutOfRange(t *testing.T) {
 	cs := connect(t, session{daysAgo: 0, minutes: 30})
 
-	for _, weeks := range []int{-1, 100000} {
+	for _, weeks := range []int{0, -1, 100000} {
 		res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "reading_time", Arguments: map[string]any{"weeks": weeks}})
 		if err != nil {
 			t.Fatalf("weeks=%d: protocol error %v, want a tool error the assistant can read", weeks, err)

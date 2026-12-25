@@ -50,7 +50,7 @@ func Run(ctx context.Context, b Backend, version string, t sdk.Transport) error 
 }
 
 type readingTimeInput struct {
-	Weeks int `json:"weeks,omitempty" jsonschema:"How many calendar weeks back to include, counting the current week. From 1 to 520. Defaults to 1."`
+	Weeks *int `json:"weeks,omitempty" jsonschema:"How many calendar weeks back to include, counting the current week. From 1 to 520. Defaults to 1."`
 }
 
 type weekdayMinutes struct {
@@ -69,9 +69,10 @@ var weekdays = [7]string{"monday", "tuesday", "wednesday", "thursday", "friday",
 
 func readingTime(b Backend) sdk.ToolHandlerFor[readingTimeInput, readingTimeOutput] {
 	return func(_ context.Context, _ *sdk.CallToolRequest, in readingTimeInput) (*sdk.CallToolResult, readingTimeOutput, error) {
-		weeks := in.Weeks
-		if weeks == 0 {
-			weeks = 1
+		// Only a missing value defaults: an explicit 0 is out of range.
+		weeks := 1
+		if in.Weeks != nil {
+			weeks = *in.Weeks
 		}
 		if weeks < 1 || weeks > maxWeeks {
 			return nil, readingTimeOutput{}, fmt.Errorf("weeks must be between 1 and %d (got %d)", maxWeeks, weeks)
