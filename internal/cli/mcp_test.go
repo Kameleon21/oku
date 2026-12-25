@@ -3,11 +3,13 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +29,7 @@ const mcpHandshake = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"p
 
 // mcpRun is one `oku mcp` process as its client sees it.
 type mcpRun struct {
-	lines  []string // every line written to the command's standard output
+	lines  []string // every line written to the command's standard output, by request id
 	stderr string
 	leaked string // anything written to the process's real standard output
 	err    error  // what the command returned
@@ -35,7 +37,7 @@ type mcpRun struct {
 
 // startMCP runs `oku mcp` through the root command the way an MCP client
 // does: it writes the handshake to the server's standard input and reads
-// standard output until the last answer arrives. It then ends the session by
+// standard output until all three requests are answered. It then ends the session by
 // calling hangUp, which gets the server's input and the cancel function of
 // its context, and waits for the command to return by itself.
 //
@@ -81,10 +83,13 @@ func startMCP(t *testing.T, hangUp func(stdin io.Closer, cancel context.CancelFu
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			lines = append(lines, scanner.Text())
-			if strings.Contains(scanner.Text(), `"id":3`) {
+			if len(lines) == 3 {
 				break
 			}
 		}
+		// The server handles requests concurrently, so answers can arrive
+		// in any order.
+		slices.SortStableFunc(lines, func(a, b string) int { return cmp.Compare(responseID(a), responseID(b)) })
 		answered <- lines
 		io.Copy(io.Discard, stdoutR)
 	}()
@@ -111,6 +116,15 @@ func startMCP(t *testing.T, hangUp func(stdin io.Closer, cancel context.CancelFu
 	}
 	run.leaked = string(leaked)
 	return run
+}
+
+// responseID is the request a stdout line answers, 0 when it is none.
+func responseID(line string) int {
+	var msg struct {
+		ID int `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(line), &msg)
+	return msg.ID
 }
 
 // closeInput ends the session the usual way: the client closes the pipe.

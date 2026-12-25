@@ -139,3 +139,16 @@ func TestTimerForAnUncachedBookHasNoBook(t *testing.T) {
 		t.Fatalf("second TimerStart() = %+v, %v; want an already-running error", again, err)
 	}
 }
+
+func TestShelfSyncedAtReportsADatabaseError(t *testing.T) {
+	a := newTestApp(t)
+	if at, err := a.ShelfSyncedAt(model.StatusRead); err != nil || !at.IsZero() {
+		t.Fatalf("ShelfSyncedAt() = %v, %v before any sync, want the zero time", at, err)
+	}
+	if err := a.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ShelfSyncedAt(model.StatusRead); err == nil {
+		t.Fatal("a database that cannot be read is reported as a shelf never synced")
+	}
+}

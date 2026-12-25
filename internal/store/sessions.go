@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/Kameleon21/oku/internal/model"
@@ -33,18 +36,21 @@ VALUES (?, ?, ?, ?)
 }
 
 // ListSessions returns the most recent reading sessions, limited to `limit`.
-// Sessions are joined with books to populate BookTitle when available.
+// Sessions are joined with books to populate BookTitle when available. Rows
+// GetTimerBreakdown does not count (a negative length, after the clock was set
+// back) are left out here too.
 func (s *Store) ListSessions(limit int) ([]model.ReadingSession, error) {
 	if limit <= 0 {
 		limit = 10
 	}
 
 	const query = `
-SELECT rs.id, rs.book_id, rs.started_at, rs.ended_at, rs.notes,
+SELECT rs.id, COALESCE(rs.book_id, 0), rs.started_at, rs.ended_at, COALESCE(rs.notes, ''),
        COALESCE(b.title, '')
 FROM reading_sessions rs
 LEFT JOIN books b ON b.id = rs.book_id
 WHERE rs.ended_at IS NOT NULL
+  AND strftime('%s', rs.ended_at) - strftime('%s', rs.started_at) > -60
 ORDER BY rs.started_at DESC
 LIMIT ?
 `
@@ -117,30 +123,37 @@ ORDER BY day
 	return activities, rows.Err()
 }
 
-// GetWeeklyStats returns aggregated stats for completed sessions in the given range.
-func (s *Store) GetWeeklyStats(from, to time.Time) (model.WeeklyStats, error) {
+// GetTimerBreakdown sums the completed sessions that started on the local
+// dates from from to to, by weekday, book and date. One query feeds every
+// figure, so they cannot disagree about which sessions count, even while
+// another process is adding one.
+func (s *Store) GetTimerBreakdown(from, to time.Time) (model.TimerBreakdown, error) {
 	const query = `
-SELECT started_at, ended_at
-FROM reading_sessions
-WHERE ended_at IS NOT NULL
-  AND date(started_at, 'localtime') >= date(?)
-  AND date(started_at, 'localtime') <= date(?)
-ORDER BY started_at
+SELECT COALESCE(rs.book_id, 0), COALESCE(b.title, ''), rs.started_at, rs.ended_at
+FROM reading_sessions rs
+LEFT JOIN books b ON b.id = rs.book_id
+WHERE rs.ended_at IS NOT NULL
+  AND date(rs.started_at, 'localtime') >= date(?)
+  AND date(rs.started_at, 'localtime') <= date(?)
+ORDER BY rs.started_at
 `
 	fromStr := from.Format("2006-01-02")
 	toStr := to.Format("2006-01-02")
 
 	rows, err := s.db.Query(query, fromStr, toStr)
 	if err != nil {
-		return model.WeeklyStats{}, fmt.Errorf("get weekly stats: %w", err)
+		return model.TimerBreakdown{}, fmt.Errorf("get timer breakdown: %w", err)
 	}
 	defer rows.Close()
 
-	var stats model.WeeklyStats
+	var stats model.TimerBreakdown
+	books := map[int]*model.BookMinutes{}
+	dates := map[string]int{}
 	for rows.Next() {
-		var startStr, endStr string
-		if err := rows.Scan(&startStr, &endStr); err != nil {
-			return model.WeeklyStats{}, fmt.Errorf("scan weekly stats: %w", err)
+		var bookID int
+		var title, startStr, endStr string
+		if err := rows.Scan(&bookID, &title, &startStr, &endStr); err != nil {
+			return model.TimerBreakdown{}, fmt.Errorf("scan timer breakdown: %w", err)
 		}
 
 		startTime, err1 := time.Parse(time.RFC3339, startStr)
@@ -154,12 +167,29 @@ ORDER BY started_at
 			continue
 		}
 
+		local := startTime.In(time.Local)
 		// time.Weekday: Sun=0, Mon=1, ..., Sat=6
 		// We want Mon=0, ..., Sun=6
-		dayIdx := (int(startTime.In(time.Local).Weekday()) + 6) % 7
+		dayIdx := (int(local.Weekday()) + 6) % 7
 		stats.Days[dayIdx] += minutes
 		stats.Total += minutes
 		stats.Sessions++
+		dates[local.Format("2006-01-02")] += minutes
+
+		if bookID <= 0 {
+			stats.WithoutBook += minutes
+			continue
+		}
+		book := books[bookID]
+		if book == nil {
+			book = &model.BookMinutes{BookID: bookID, Title: title}
+			books[bookID] = book
+		}
+		book.Minutes += minutes
+		book.Sessions++
+	}
+	if err := rows.Err(); err != nil {
+		return model.TimerBreakdown{}, fmt.Errorf("get timer breakdown: %w", err)
 	}
 
 	// Find longest day
@@ -169,5 +199,17 @@ ORDER BY started_at
 		}
 	}
 
-	return stats, rows.Err()
+	for _, book := range books {
+		stats.Books = append(stats.Books, *book)
+	}
+	slices.SortFunc(stats.Books, func(a, b model.BookMinutes) int {
+		return cmp.Or(cmp.Compare(b.Minutes, a.Minutes), cmp.Compare(a.BookID, b.BookID))
+	})
+	for _, date := range slices.Sorted(maps.Keys(dates)) {
+		if dates[date] > 0 {
+			stats.Dates = append(stats.Dates, model.DateMinutes{Date: date, Minutes: dates[date]})
+		}
+	}
+
+	return stats, nil
 }

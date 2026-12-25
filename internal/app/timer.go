@@ -109,6 +109,12 @@ func (a *App) activeTimer(state model.TimerState) *ActiveTimer {
 
 // TimerStats returns weekly reading stats for the given number of weeks back from now.
 func (a *App) TimerStats(weeks int) (model.WeeklyStats, error) {
+	b, err := a.TimerBreakdown(weeks)
+	return b.WeeklyStats, err
+}
+
+// TimerBreakdown is TimerStats with the minutes also split by book and date.
+func (a *App) TimerBreakdown(weeks int) (model.TimerBreakdown, error) {
 	if weeks <= 0 {
 		weeks = 1
 	}
@@ -119,7 +125,7 @@ func (a *App) TimerStats(weeks int) (model.WeeklyStats, error) {
 	startOfWeek := time.Date(now.Year(), now.Month(), now.Day()-weekday, 0, 0, 0, 0, now.Location())
 	from := startOfWeek.AddDate(0, 0, -(weeks-1)*7)
 
-	return a.store.GetWeeklyStats(from, now)
+	return a.store.GetTimerBreakdown(from, now)
 }
 
 // TimerList returns the most recent reading sessions.

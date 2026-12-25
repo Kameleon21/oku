@@ -3,7 +3,9 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,41 +17,88 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// seed is something to put in the database before the server starts.
+type seed interface{ add(*store.Store) error }
+
 // session is a timer session to seed: how many days ago it started (at noon
 // UTC; connect pins the timezone to UTC) and how long it ran.
 type session struct {
 	daysAgo, minutes, bookID int
 }
 
+func (s session) add(db *store.Store) error {
+	start := noon(s.daysAgo)
+	end := start.Add(time.Duration(s.minutes) * time.Minute)
+	_, err := db.InsertSession(model.ReadingSession{BookID: s.bookID, StartedAt: start, EndedAt: &end})
+	return err
+}
+
+// today is noon UTC of the day the running test started on. connect reads the
+// clock once per test, so a run across midnight cannot seed one day and expect
+// another. Tests here do not run in parallel.
+var today time.Time
+
+// noon is noon UTC daysAgo days before today.
+func noon(daysAgo int) time.Time { return today.AddDate(0, 0, -daysAgo) }
+
+// book is a cached book that is on no shelf.
+type book model.Book
+
+func (b book) add(db *store.Store) error { return db.UpsertBook(model.Book(b)) }
+
+// shelved is a book on one of the cached shelves.
+type shelved model.UserBook
+
+func (s shelved) add(db *store.Store) error {
+	ub := model.UserBook(s)
+	if err := db.UpsertUserBook(ub); err != nil {
+		return err
+	}
+	for _, r := range ub.UserBookReads {
+		if err := db.UpsertUserBookRead(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// synced stamps a shelf as synced from Hardcover, as `oku sync` does.
+type synced struct {
+	status model.Status
+	at     time.Time
+}
+
+func (s synced) add(db *store.Store) error {
+	return db.SetState(fmt.Sprintf("last_sync_status_%d", int(s.status)), s.at.Format(time.RFC3339))
+}
+
 // connect starts the real server over a real app and a database in a temp
-// directory holding the given timer sessions, with no Hardcover client, and
+// directory holding the given seeds, with no Hardcover client, and
 // returns an MCP client session connected to it in memory.
-func connect(t *testing.T, sessions ...session) *sdk.ClientSession {
+func connect(t *testing.T, seeds ...seed) *sdk.ClientSession {
 	t.Helper()
-	// Go buckets sessions by time.Local and SQLite filters them by the TZ
-	// variable, so both are pinned: noon UTC is tomorrow in UTC+12 and later.
-	orig := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = orig })
-	t.Setenv("TZ", "UTC")
+	today = time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
 
 	db, err := store.New(filepath.Join(t.TempDir(), "oku.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range sessions {
-		start := time.Now().UTC().AddDate(0, 0, -s.daysAgo).Truncate(24 * time.Hour).Add(12 * time.Hour)
-		end := start.Add(time.Duration(s.minutes) * time.Minute)
-		if _, err := db.InsertSession(model.ReadingSession{BookID: s.bookID, StartedAt: start, EndedAt: &end}); err != nil {
+	for _, s := range seeds {
+		if err := s.add(db); err != nil {
 			t.Fatal(err)
 		}
 	}
 	a := app.New(nil, db, config.Defaults())
 	t.Cleanup(func() { a.Close() })
+	return serve(t, a)
+}
 
+// serve connects an MCP client in memory to the real server over the backend.
+func serve(t *testing.T, b okumcp.Backend) *sdk.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	serverSide, clientSide := sdk.NewInMemoryTransports()
-	serverSession, err := okumcp.NewServer(a, "test").Connect(ctx, serverSide, nil)
+	serverSession, err := okumcp.NewServer(b, "test").Connect(ctx, serverSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,16 +203,13 @@ func TestReadingTimeBreaksMinutesDownByWeekday(t *testing.T) {
 	if len(got.Weekdays) != len(names) {
 		t.Fatalf("minutes_by_weekday has %d entries, want 7: %+v", len(got.Weekdays), got.Weekdays)
 	}
-	today := map[time.Weekday]string{
-		time.Monday: "monday", time.Tuesday: "tuesday", time.Wednesday: "wednesday", time.Thursday: "thursday",
-		time.Friday: "friday", time.Saturday: "saturday", time.Sunday: "sunday",
-	}[time.Now().UTC().Weekday()]
+	seeded := strings.ToLower(today.Weekday().String())
 	for i, d := range got.Weekdays {
 		if d.Weekday != names[i] {
 			t.Errorf("entry %d is %q, want %q", i, d.Weekday, names[i])
 		}
 		want := 0
-		if d.Weekday == today {
+		if d.Weekday == seeded {
 			want = 30
 		}
 		if d.Minutes != want {
