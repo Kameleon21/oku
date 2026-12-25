@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -17,15 +19,20 @@ import (
 	"github.com/Kameleon21/oku/internal/auth"
 	"github.com/Kameleon21/oku/internal/config"
 	okumcp "github.com/Kameleon21/oku/internal/mcp"
+	"github.com/Kameleon21/oku/internal/model"
+	"github.com/Kameleon21/oku/internal/store"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zalando/go-keyring"
 	"golang.org/x/oauth2"
 )
 
 // fakeInternet replaces the transport every oku request ends up in, so a test
-// sees which token was really sent and when. Searches find nothing, which
-// keeps them to one request each; a token refresh yields the login "fresh".
+// sees which token was really sent and when. Searches find nothing unless
+// hits is set, which keeps them to one request each; a token refresh yields
+// the login "fresh". The account behind a token is its place in users.
 type fakeInternet struct {
+	hits      string
+	users     []string
 	mu        sync.Mutex
 	sent      []string // Authorization header of each API request
 	at        []time.Time
@@ -35,7 +42,11 @@ type fakeInternet struct {
 func (f *fakeInternet) RoundTrip(req *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	body := `{"data":{"search":{"results":{"hits":[]}}}}`
+	body := `{"data":{"search":{"results":{"hits":[` + f.hits + `]}},"books":[]}}`
+	if raw, _ := io.ReadAll(req.Body); strings.Contains(string(raw), "username") {
+		id := slices.Index(f.users, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")) + 1
+		body = fmt.Sprintf(`{"data":{"me":[{"id":%d,"username":"reader"}]}}`, id)
+	}
 	if strings.HasSuffix(req.URL.Path, "/oauth2/token") {
 		f.refreshes++
 		body = `{"access_token":"fresh","refresh_token":"r1","token_type":"Bearer","expires_in":3600}`
@@ -66,10 +77,9 @@ func localMCPApp(t *testing.T) *app.App {
 	return a
 }
 
-// searchSession is a running server with the real login code over a fake
-// internet. The function it returns searches once and gives back the tool's
-// error text, "" when it succeeded.
-func searchSession(t *testing.T) (*fakeInternet, func() string) {
+// mcpSession is a running server with the real login code over a fake
+// internet. The function it returns searches once.
+func mcpSession(t *testing.T) (*fakeInternet, func() *sdk.CallToolResult) {
 	t.Helper()
 	a := localMCPApp(t)
 	net := &fakeInternet{}
@@ -90,16 +100,68 @@ func searchSession(t *testing.T) (*fakeInternet, func() string) {
 	}
 	t.Cleanup(func() { cs.Close() })
 
-	return net, func() string {
+	return net, func() *sdk.CallToolResult {
 		t.Helper()
 		res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "search_books", Arguments: map[string]any{"query": "dune"}})
 		if err != nil {
 			t.Fatal(err)
 		}
+		return res
+	}
+}
+
+// searchSession is mcpSession with a function that gives back the tool's
+// error text, "" when it succeeded.
+func searchSession(t *testing.T) (*fakeInternet, func() string) {
+	t.Helper()
+	net, search := mcpSession(t)
+	return net, func() string {
+		t.Helper()
+		res := search()
 		if !res.IsError {
 			return ""
 		}
 		return res.Content[0].(*sdk.TextContent).Text
+	}
+}
+
+// Another process can sign in as somebody else while the server runs, and
+// the cached shelves are not theirs.
+func TestMCPSearchHidesShelvesOfAnotherAccount(t *testing.T) {
+	net, search := mcpSession(t)
+	net.hits = `{"document":{"id":"1","title":"Dune"}}`
+	net.users = []string{"hc_pat_a", "hc_pat_b"}
+	seedReading(t, model.UserBook{Book: model.Book{Title: "Dune"}})
+	dbPath, err := config.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for key, value := range map[string]string{"user_id": "1", "last_sync_status_2": "2026-09-02T08:30:00Z"} {
+		if err := db.SetState(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		token string
+		shelf bool
+	}{{"hc_pat_a", true}, {"hc_pat_b", false}} {
+		storeToken(t, oauth2.Token{AccessToken: tc.token})
+		raw, err := json.Marshal(search().StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), `"shelf":"currently_reading"`); got != tc.shelf {
+			t.Errorf("signed in with %s: shelf shown = %v, want %v: %s", tc.token, got, tc.shelf, raw)
+		}
+		if got := strings.Contains(string(raw), "different Hardcover account"); got == tc.shelf {
+			t.Errorf("signed in with %s: %s", tc.token, raw)
+		}
 	}
 }
 

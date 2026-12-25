@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Kameleon21/oku/internal/api"
 	"github.com/Kameleon21/oku/internal/config"
@@ -23,6 +24,10 @@ type App struct {
 	hc    Hardcover
 	store *store.Store
 	cfg   config.Config
+
+	// signedInID is the account hc is signed in as, 0 until OwnsCache asks.
+	signedInMu sync.Mutex
+	signedInID int
 }
 
 // New creates a new App instance. A nil hc, including a nil *api.Client,

@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,10 +30,13 @@ type fakeHardcover struct {
 	err   error               // fails the search
 
 	booksErr error         // fails the lookup by id
+	user     int           // the account signed in; 0 stands for cacheOwner
+	userErr  error         // fails the lookup of that account
 	hang     chan struct{} // when set, a search closes it and waits to be cancelled
 
 	mu        sync.Mutex
 	queries   []string
+	userCalls int
 	deadlines []time.Time // of each request, zero when it had none
 }
 
@@ -62,10 +66,29 @@ func (f *fakeHardcover) GetBookRatingsByIDs(ctx context.Context, _ []int) (map[i
 	return f.books, f.booksErr
 }
 
+// cacheOwner is the account the seeded library belongs to unless a test says
+// otherwise.
+const cacheOwner = 1
+
+func (f *fakeHardcover) GetMe(context.Context) (int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.userCalls++
+	return cmp.Or(f.user, cacheOwner), "reader", f.userErr
+}
+
+// ownedBy records whose library is cached, as signing in and syncing do.
+type ownedBy string
+
+func (o ownedBy) add(db *store.Store) error { return db.SetState("user_id", string(o)) }
+
 // hardcoverLogin stands in for the login the oku command supplies: hc is the
-// client a connection gets, and err, when set, is why there is none.
+// client a connection gets, and err, when set, is why there is none. Like the
+// real one it keeps a connection until the login, here hc, changes.
 type hardcoverLogin struct {
 	hc       app.Hardcover
+	online   *app.App
+	onlineHC app.Hardcover
 	err      error
 	mu       sync.Mutex
 	attempts int
@@ -78,7 +101,7 @@ func connectOnline(t *testing.T, login *hardcoverLogin, seeds ...seed) *sdk.Clie
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range seeds {
+	for _, s := range append([]seed{ownedBy(fmt.Sprint(cacheOwner))}, seeds...) {
 		if err := s.add(db); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +116,10 @@ func connectOnline(t *testing.T, login *hardcoverLogin, seeds ...seed) *sdk.Clie
 			if login.err != nil {
 				return nil, login.err
 			}
-			return a.WithHardcover(login.hc), nil
+			if login.online == nil || login.onlineHC != login.hc {
+				login.online, login.onlineHC = a.WithHardcover(login.hc), login.hc
+			}
+			return login.online, nil
 		},
 		Hint: func(error) string { return "Hint: run the login remedy" },
 	})
@@ -116,7 +142,7 @@ func TestSearchBooksDescribesEachResult(t *testing.T) {
 	}
 	mine := onShelf(1, model.StatusRead, "Dune")
 	mine.Review = "private words"
-	cs := connectOnline(t, &hardcoverLogin{hc: hc}, mine)
+	cs := connectOnline(t, &hardcoverLogin{hc: hc}, append(everyShelfSynced(), mine)...)
 
 	var got searchResults
 	call(t, cs, "search_books", map[string]any{"query": "  dune  "}, &got)
@@ -134,7 +160,7 @@ func TestSearchBooksDescribesEachResult(t *testing.T) {
 
 func TestSearchBooksNamesEachShelfAsListLibraryDoes(t *testing.T) {
 	hc := &fakeHardcover{}
-	var seeds []seed
+	seeds := everyShelfSynced()
 	for i, status := range model.AllStatuses {
 		hc.hits = append(hc.hits, hit(i+1, "Book"))
 		seeds = append(seeds, onShelf(i+1, status, "Book"))
@@ -415,5 +441,95 @@ func TestSearchBooksStopsWhenTheAssistantCancels(t *testing.T) {
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("the cancelled search ran on for %v", took)
+	}
+}
+
+// The cache is the library of whoever synced last, which need not be the
+// account the server is signed in to.
+func TestSearchBooksShowsShelvesOfTheSignedInAccountOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		owner  ownedBy
+		synced bool
+		hc     *fakeHardcover
+		shelf  any      // of the one result, nil when absent
+		note   []string // what the note says; none means no note
+	}{
+		"same account":     {"1", true, &fakeHardcover{user: 1}, "read", nil},
+		"another account":  {"1", true, &fakeHardcover{user: 2}, nil, []string{"different Hardcover account", "oku sync"}},
+		"owner unknown":    {"", true, &fakeHardcover{user: 1}, nil, []string{"different Hardcover account", "oku sync"}},
+		"lookup fails":     {"1", true, &fakeHardcover{userErr: errors.New("hc_pat_secret")}, nil, []string{"could not check"}},
+		"never synced":     {"", false, &fakeHardcover{user: 1}, nil, []string{"never been synced", "oku sync"}},
+		"theirs, unsynced": {"2", false, &fakeHardcover{user: 1}, nil, []string{"never been synced", "oku sync"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.hc.hits = []api.TypesenseBookDoc{hit(1, "Dune")}
+			seeds := []seed{tc.owner, onShelf(1, model.StatusRead, "Dune")}
+			if tc.synced {
+				seeds = append(seeds, everyShelfSynced()...)
+			}
+			cs := connectOnline(t, &hardcoverLogin{hc: tc.hc}, seeds...)
+
+			for range 2 {
+				var got searchResults
+				res := call(t, cs, "search_books", map[string]any{"query": "dune"}, &got)
+
+				if res.IsError || len(got.Results) != 1 {
+					t.Fatalf("search = %+v", res.Content)
+				}
+				if got.Results[0]["shelf"] != tc.shelf {
+					t.Errorf("shelf = %v, want %v", got.Results[0]["shelf"], tc.shelf)
+				}
+				if len(tc.note) == 0 && got.Note != "" {
+					t.Errorf("note = %q, want none", got.Note)
+				}
+				for _, want := range tc.note {
+					if !strings.Contains(got.Note, want) {
+						t.Errorf("note %q does not say %q", got.Note, want)
+					}
+				}
+				if strings.Contains(got.Note, "secret") || strings.Count(got.Note, "oku sync") > 1 {
+					t.Errorf("note = %q", got.Note)
+				}
+			}
+
+			// Nothing to compare costs nothing; a failure is tried again.
+			want := 1
+			if tc.owner == "" || !tc.synced {
+				want = 0
+			} else if tc.hc.userErr != nil {
+				want = 2
+			}
+			if tc.hc.userCalls != want {
+				t.Errorf("looked the account up %d times in two searches, want %d", tc.hc.userCalls, want)
+			}
+
+			// A tool that only reads leaves the other account's library be.
+			var shelf library
+			call(t, cs, "list_library", map[string]any{"status": "read"}, &shelf)
+			if len(shelf.Books) != 1 {
+				t.Errorf("cached shelf = %+v, want Dune kept", shelf.Books)
+			}
+		})
+	}
+}
+
+func TestSearchBooksChecksTheAccountAgainAfterALoginChange(t *testing.T) {
+	hits := []api.TypesenseBookDoc{hit(1, "Dune")}
+	login := &hardcoverLogin{hc: &fakeHardcover{hits: hits, user: 1}}
+	cs := connectOnline(t, login, append(everyShelfSynced(), onShelf(1, model.StatusRead, "Dune"))...)
+
+	for _, tc := range []struct {
+		user  int
+		shelf any
+	}{{1, "read"}, {2, nil}, {1, "read"}} {
+		login.mu.Lock()
+		login.hc = &fakeHardcover{hits: hits, user: tc.user}
+		login.mu.Unlock()
+
+		var got searchResults
+		call(t, cs, "search_books", map[string]any{"query": "dune"}, &got)
+		if len(got.Results) != 1 || got.Results[0]["shelf"] != tc.shelf {
+			t.Errorf("signed in as %d: results = %v, want shelf %v", tc.user, got.Results, tc.shelf)
+		}
 	}
 }

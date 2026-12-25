@@ -64,7 +64,8 @@ func NewServer(b Backend, login Login, version string) *sdk.Server {
 			"rating. total_books is how many are on the shelf; books holds at most limit of them. " +
 			"Ordered by when the library entry last changed (such as being added, moved or rated), " +
 			"newest first, which is not the order of last reading. Reads oku's local copy of the " +
-			"Hardcover library, which is only as new as last_synced_at; it never contacts Hardcover.",
+			"Hardcover library, which is only as new as last_synced_at and belongs to the account that was " +
+			"synced last; it never contacts Hardcover.",
 		InputSchema: listLibrarySchema(),
 		Annotations: readOnly("Library shelf"),
 	}, listLibrary(b))

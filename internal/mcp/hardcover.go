@@ -15,6 +15,9 @@ type Online interface {
 	// FindBooks searches the catalogue. partial says why the results lack
 	// their release years, nil when they do not.
 	FindBooks(ctx context.Context, query string, limit int, mode model.SearchMode) (results []model.SearchResult, partial, err error)
+	// OwnsCache reports whether oku's cached library is that of the account
+	// signed in here, and not of another one that synced it.
+	OwnsCache(ctx context.Context) (bool, error)
 }
 
 // Login is how the server reaches Hardcover as the user. The command that
